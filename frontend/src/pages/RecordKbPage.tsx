@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, ChevronRight, FileSpreadsheet, Library, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Library, Pencil, Plus, Trash2 } from 'lucide-react';
 import { recordKbApi } from '../api/recordKb';
 import { getErrorMessage } from '../api/request';
 import KbRecords, { recordStatusNames as statusNames } from '../components/KbRecords';
+import KbExcelImport from '../components/KbExcelImport';
+import KbSearch from '../components/KbSearch';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ROUTES } from '../constants/routes';
 import type { RecordKb, RecordKbInput, RecordKbPage as PageData } from '../types/recordKb';
@@ -186,7 +188,7 @@ function LibraryDetail({ id }: { id: string }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl">记录（{library.recordCount}）</h2>
             <div className="flex gap-2">
-              <button className={secondary} disabled title="Excel 导入尚未开放"><FileSpreadsheet size={16} />导入 Excel</button>
+              <button className={secondary} onClick={() => setRevision(r => r + 1)}>刷新状态</button>
             </div>
           </div>
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -194,8 +196,10 @@ function LibraryDetail({ id }: { id: string }) {
               <div key={status}><dt className="dark-text-muted text-sm">{statusNames[status]}</dt><dd className="mt-1 text-xl font-semibold">{library.statusCounts[status]}</dd></div>
             ))}
           </dl>
-          <KbRecords kbId={library.kbId} onChange={() => setRevision(r => r + 1)} />
+          <KbExcelImport kbId={library.kbId} onImported={() => setRevision(r => r + 1)} />
+          <KbRecords revision={revision} kbId={library.kbId} onChange={() => setRevision(r => r + 1)} />
         </section>
+        <KbSearch kbId={library.kbId} />
         <ConfirmDialog open={confirming} title="删除知识库" message={`确定删除“${library.name}”及其中的 ${library.recordCount} 条记录？`}
           confirmText="确定删除" confirmVariant="danger" onCancel={() => setConfirming(false)} onConfirm={remove} loading={busy} />
       </>}

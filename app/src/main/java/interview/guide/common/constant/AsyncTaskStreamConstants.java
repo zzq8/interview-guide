@@ -183,4 +183,8 @@ public final class AsyncTaskStreamConstants {
      * LLM Provider字段
      */
     public static final String FIELD_LLM_PROVIDER = "llmProvider";
+
+    public static final String RECORD_INDEX_STREAM = "recordkb:index:stream";
+    public static final String RECORD_INDEX_GROUP = "recordkb-index";
+    public static final String RECORD_INDEX_CONSUMER_PREFIX = "recordkb-index-";
 }

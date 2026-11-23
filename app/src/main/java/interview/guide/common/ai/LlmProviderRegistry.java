@@ -50,6 +50,7 @@ public class LlmProviderRegistry {
     private final Map<String, ChatClient> clientCache = new ConcurrentHashMap<>();
     private final Map<String, OpenAiChatModel> chatModelCache = new ConcurrentHashMap<>();
     private final Map<String, EmbeddingModel> embeddingModelCache = new ConcurrentHashMap<>();
+    private final Map<String, BoundEmbeddingClient> boundEmbeddingClients = new ConcurrentHashMap<>();
     private final LlmProviderRepository providerRepository;
     private final LlmGlobalSettingRepository globalSettingRepository;
     private final ApiKeyEncryptionService encryptionService;
@@ -157,6 +158,7 @@ public class LlmProviderRegistry {
         clientCache.clear();
         chatModelCache.clear();
         embeddingModelCache.clear();
+        boundEmbeddingClients.clear();
         log.info("[LlmProviderRegistry] Cache cleared ({} entries). Next access will re-create clients.", size);
     }
 
@@ -245,13 +247,17 @@ public class LlmProviderRegistry {
 
     /** Resolves the model and its dimensions from the same provider snapshot without encoding. */
     public EmbeddingBinding resolveDefaultEmbeddingBinding() {
-        String providerId = resolveDefaultEmbeddingProviderId();
+        var config = embeddingSnapshot(resolveDefaultEmbeddingProviderId(), false);
+        return bindingOf(config);
+    }
+
+    private ProviderSnapshot embeddingSnapshot(String providerId, boolean forPublication) {
         if (isBlank(providerId) || (providerRepository == null && properties.getProviders() == null)) {
             throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "未配置默认向量供应商");
         }
         ProviderSnapshot config;
         try {
-            config = loadProviderOrThrow(providerId);
+            config = loadProviderOrThrow(providerId, forPublication);
         } catch (IllegalArgumentException e) {
             throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商不存在或已停用", e);
         }
@@ -259,10 +265,37 @@ public class LlmProviderRegistry {
         if (isBlank(config.baseUrl()) || isBlank(config.apiKey())) {
             throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商的服务地址或密钥缺失");
         }
+        return config;
+    }
+
+    private EmbeddingBinding bindingOf(ProviderSnapshot config) {
         Integer dimensions = config.embeddingDimensions() == null
             ? properties.getEmbeddingDimensions() : config.embeddingDimensions();
         return new EmbeddingBinding(config.id(), config.embeddingModel(), dimensions);
     }
+
+    /** 用同一份供应商快照校验绑定并创建客户端，避免使用已切换模型的旧缓存。 */
+    public EmbeddingModel getBoundEmbeddingModel(EmbeddingBinding expected) {
+        ProviderSnapshot config = requireEmbeddingSnapshot(expected, false);
+        return boundEmbeddingClients.compute(config.id(), (id, old) ->
+            old != null && old.snapshot().equals(config) && old.dimensions().equals(expected.dimensions())
+                ? old : new BoundEmbeddingClient(config, expected.dimensions(), buildEmbeddingModel(config, expected.dimensions()))
+        ).client();
+    }
+
+    public void lockEmbeddingBindingForPublication(EmbeddingBinding expected) {
+        requireEmbeddingSnapshot(expected, true);
+    }
+
+    private ProviderSnapshot requireEmbeddingSnapshot(EmbeddingBinding expected, boolean forPublication) {
+        ProviderSnapshot config = embeddingSnapshot(expected.providerId(), forPublication);
+        if (!expected.equals(bindingOf(config))) {
+            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商的模型或维度已变更，请恢复知识库绑定配置");
+        }
+        return config;
+    }
+
+    private record BoundEmbeddingClient(ProviderSnapshot snapshot, Integer dimensions, EmbeddingModel client) {}
 
     private void validateEmbeddingModel(String providerId, ProviderSnapshot config) {
         if (!config.supportsEmbedding() || isBlank(config.embeddingModel())) {
@@ -283,13 +316,17 @@ public class LlmProviderRegistry {
     private EmbeddingModel createEmbeddingModel(String providerId) {
         ProviderSnapshot config = loadProviderOrThrow(providerId);
         validateEmbeddingModel(providerId, config);
+        return buildEmbeddingModel(config, resolveEmbeddingDimensions(config.embeddingDimensions()));
+    }
+
+    private EmbeddingModel buildEmbeddingModel(ProviderSnapshot config, Integer dimensions) {
         log.info("[LlmProviderRegistry] Building EmbeddingModel - Provider: {}, BaseUrl: {}, Model: {}",
-            providerId, config.baseUrl(), config.embeddingModel());
+            config.id(), config.baseUrl(), config.embeddingModel());
 
         OpenAIClient openAiClient = ApiPathResolver.buildOpenAiClient(config.baseUrl(), config.apiKey());
         OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder()
             .model(config.embeddingModel())
-            .dimensions(resolveEmbeddingDimensions(config.embeddingDimensions()))
+            .dimensions(dimensions)
             .build();
 
         return OpenAiEmbeddingModel.builder()
@@ -387,11 +424,15 @@ public class LlmProviderRegistry {
     }
 
     private ProviderSnapshot loadProviderOrThrow(String providerId) {
+        return loadProviderOrThrow(providerId, false);
+    }
+
+    private ProviderSnapshot loadProviderOrThrow(String providerId, boolean forPublication) {
         if (providerRepository == null) {
             return loadProviderFromPropertiesOrThrow(providerId);
         }
-        LlmProviderEntity entity = providerRepository.findById(providerId)
-            .filter(LlmProviderEntity::isEnabled)
+        var provider = forPublication ? providerRepository.lockEmbeddingConfig(providerId) : providerRepository.findById(providerId);
+        LlmProviderEntity entity = provider.filter(LlmProviderEntity::isEnabled)
             .orElseThrow(() -> new IllegalArgumentException("Unknown LLM provider: " + providerId));
         return new ProviderSnapshot(
             entity.getId(),

@@ -17,4 +17,8 @@ public interface RecordKbRepository extends JpaRepository<RecordKbEntity, Long> 
   @Lock(LockModeType.PESSIMISTIC_READ)
   @Query("select k from RecordKbEntity k where k.id = :id")
   Optional<RecordKbEntity> lockForRecordWrite(@Param("id") long kbId);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select k from RecordKbEntity k where k.id = :id")
+  Optional<RecordKbEntity> lockForImport(@Param("id") long kbId);
 }

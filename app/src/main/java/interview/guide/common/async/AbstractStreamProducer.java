@@ -25,7 +25,7 @@ public abstract class AbstractStreamProducer<T> {
             String messageId = redisService.streamAdd(
                 streamKey(),
                 buildMessage(payload),
-                AsyncTaskStreamConstants.STREAM_MAX_LEN
+                streamMaxLength()
             );
             log.info("{}任务已发送到Stream: {}, messageId={}",
                 taskDisplayName(), payloadIdentifier(payload), messageId);
@@ -44,6 +44,10 @@ public abstract class AbstractStreamProducer<T> {
             return null;
         }
         return error.length() > 500 ? error.substring(0, 500) : error;
+    }
+
+    protected int streamMaxLength() {
+        return AsyncTaskStreamConstants.STREAM_MAX_LEN;
     }
 
     protected abstract String taskDisplayName();

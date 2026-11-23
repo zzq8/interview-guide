@@ -19,6 +19,8 @@ public interface KbRecordRepository extends JpaRepository<KbRecordEntity, Long> 
 
   long countByKbId(long kbId);
 
+  boolean existsByKbIdAndIndexStatus(long kbId, String indexStatus);
+
   @Query(value = "SELECT * FROM record_kb_record WHERE kb_id = :kb ORDER BY id DESC LIMIT :size OFFSET :offset", nativeQuery = true)
   List<KbRecordEntity> list(@Param("kb") long kbId, @Param("offset") long offset, @Param("size") int size);
 
@@ -38,4 +40,16 @@ public interface KbRecordRepository extends JpaRepository<KbRecordEntity, Long> 
       FROM record_kb_record WHERE kb_id IN (:ids) GROUP BY kb_id
       """, nativeQuery = true)
   List<Counts> counts(@Param("ids") Collection<Long> kbIds);
+
+  @Query(value = """
+      WITH inserted AS (
+        INSERT INTO record_kb_record (kb_id, title, content, features, version,
+                                      index_status, created_at, updated_at)
+        SELECT :kbId, src.title, src.content, src.features, 1, 'PENDING', now(), now()
+        FROM jsonb_to_recordset(CAST(:rows AS jsonb)) AS src(title text, content text, features jsonb)
+        RETURNING id
+      )
+      SELECT id FROM inserted ORDER BY id
+      """, nativeQuery = true)
+  List<Long> insertInitialVersions(@Param("kbId") long kbId, @Param("rows") String rows);
 }

@@ -4,11 +4,13 @@ import interview.guide.common.exception.BusinessException;
 import interview.guide.common.exception.ErrorCode;
 import interview.guide.modules.recordkb.dto.KbRecordRequest;
 import interview.guide.modules.recordkb.dto.KbRecordResponse;
-import interview.guide.modules.recordkb.entity.KbRecordEntity;
+import interview.guide.modules.recordkb.index.RecordIndexRequested;
 import interview.guide.modules.recordkb.entity.RecordKbEntity;
 import interview.guide.modules.recordkb.repository.KbRecordRepository;
 import interview.guide.modules.recordkb.repository.RecordKbRepository;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,12 +21,15 @@ public class KbRecordService {
   private final RecordKbRepository libraries;
   private final KbRecordRepository records;
   private final RecordInputBudget budget;
+  private final KbRecordCreationService creation;
+  private final ApplicationEventPublisher events;
 
   @Transactional
   public KbRecordResponse create(long kbId, KbRecordRequest input) {
     var kb = libraries.lockForRecordWrite(kbId).orElseThrow(KbRecordService::missingLibrary);
     var fields = validate(kb, input);
-    return KbRecordResponse.from(records.save(new KbRecordEntity(kbId, fields.title(), fields.content(), fields.features())));
+    long recordId = creation.insert(kbId, List.of(fields)).getFirst();
+    return KbRecordResponse.from(records.findByKbIdAndId(kbId, recordId).orElseThrow(KbRecordService::missingRecord));
   }
 
   @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -53,7 +58,11 @@ public class KbRecordService {
       throw new BusinessException(ErrorCode.RECORD_VERSION_CONFLICT, "记录已被其他成员修改，请读取最新版本");
     }
     var fields = validate(kb, input);
+    long previousVersion = record.getVersion();
     record.replace(fields.title(), fields.content(), fields.features());
+    if (record.getVersion() != previousVersion) {
+      events.publishEvent(new RecordIndexRequested(kbId, recordId, record.getVersion()));
+    }
     return KbRecordResponse.from(record);
   }
 

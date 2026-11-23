@@ -49,6 +49,7 @@ dependencies {
     // Apache Tika for document parsing (PDF, DOCX, TXT)
     implementation libs.tika.core
     implementation libs.tika.parsers
+    implementation libs.poi.ooxml
 
     // AWS S3 SDK for RustFS storage
     implementation "software.amazon.awssdk:s3:${libs.versions.aws.sdk.get()}"

@@ -419,9 +419,17 @@ public class RedisService {
      * 创建消费者组（如果不存在）
      */
     public void createStreamGroup(String streamKey, String groupName) {
+        createStreamGroup(streamKey, groupName, StreamCreateGroupArgs.name(groupName).makeStream());
+    }
+
+    public void createStreamGroup(String streamKey, String groupName, StreamMessageId start) {
+        createStreamGroup(streamKey, groupName, StreamCreateGroupArgs.name(groupName).id(start).makeStream());
+    }
+
+    private void createStreamGroup(String streamKey, String groupName, StreamCreateGroupArgs args) {
         RStream<String, String> stream = redissonClient.getStream(streamKey, StringCodec.INSTANCE);
         try {
-            stream.createGroup(StreamCreateGroupArgs.name(groupName).makeStream());
+            stream.createGroup(args);
             log.info("创建 Stream 消费者组: stream={}, group={}", streamKey, groupName);
         } catch (Exception e) {
             // 组已存在，忽略
@@ -476,6 +484,14 @@ public class RedisService {
     public void streamAck(String streamKey, String groupName, StreamMessageId... ids) {
         RStream<String, String> stream = redissonClient.getStream(streamKey, StringCodec.INSTANCE);
         stream.ack(groupName, ids);
+    }
+
+    /** 仅供单消费者组独占的 Stream 使用，已确认的消息无需继续保留。 */
+    public void ackAndRemove(String streamKey, String groupName, StreamMessageId id) {
+        RStream<String, String> stream = redissonClient.getStream(streamKey, StringCodec.INSTANCE);
+        if (stream.ack(groupName, id) > 0) {
+            stream.remove(id);
+        }
     }
 
     /**

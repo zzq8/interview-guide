@@ -19,19 +19,28 @@ public class RecordInputBudget {
   private final JTokkitTokenCountEstimator estimator = new JTokkitTokenCountEstimator();
 
   public void validate(String model, RecordFields fields) {
-    Integer budget = inputTokens.get(model);
-    if (budget == null || budget <= 0) {
-      throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "请配置模型 " + model + " 的输入预算");
-    }
+    int budget = limitFor(model);
     check(fields.qaText(), budget, "title/content");
     for (int i = 0; i < fields.features().size(); i++) {
       check(fields.features().get(i), budget, "features[" + i + "]");
     }
   }
 
+  public void validateQuestion(String model, String question) {
+    check(question, limitFor(model), "question");
+  }
+
+  private int limitFor(String model) {
+    Integer budget = inputTokens.get(model);
+    if (budget == null || budget <= 0) {
+      throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "请配置模型 " + model + " 的输入预算");
+    }
+    return budget;
+  }
+
   private void check(String text, int budget, String field) {
     if (estimator.estimate(text) > budget) {
-      throw new BusinessException(ErrorCode.BAD_REQUEST, field + " 超出模型输入预算（" + budget + " token）");
+      throw new RecordFieldException(field, field + " 超出模型输入预算（" + budget + " token）");
     }
   }
 }

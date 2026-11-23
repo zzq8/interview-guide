@@ -96,9 +96,8 @@ function Editor({ kbId, record, onClose, onSaved }: {
 
 type View = { kind: 'list' } | { kind: 'create' } | { kind: 'detail' | 'edit'; record: KbRecord };
 
-export default function KbRecords({ kbId, onChange }: { kbId: number; onChange: () => void }) {
+export default function KbRecords({ kbId, revision, onChange }: { kbId: number; revision: number; onChange: () => void }) {
   const [page, setPage] = useState(0);
-  const [revision, setRevision] = useState(0);
   const [data, setData] = useState<KbRecordPage | null>(null);
   const [view, setView] = useState<View>({ kind: 'list' });
   const [deleting, setDeleting] = useState<KbRecord | null>(null);
@@ -112,15 +111,18 @@ export default function KbRecords({ kbId, onChange }: { kbId: number; onChange: 
     kbRecordApi.list(kbId, page).then(result => {
       if (!current) return;
       if (result.items.length === 0 && page > 0) setPage(Math.max(0, Math.ceil(result.total / result.size) - 1));
-      else setData(result);
+      else {
+        setData(result);
+        setView(previous => {
+          if (previous.kind !== 'detail') return previous;
+          const fresh = result.items.find(item => item.recordId === previous.record.recordId);
+          return fresh ? { kind: 'detail', record: fresh } : previous;
+        });
+      }
     }).catch(err => { if (current) setError(getErrorMessage(err)); });
     return () => { current = false; };
   }, [kbId, page, revision]);
 
-  function changed() {
-    setRevision(r => r + 1);
-    onChange();
-  }
 
   async function open(id: number) {
     setBusy(true);
@@ -136,7 +138,7 @@ export default function KbRecords({ kbId, onChange }: { kbId: number; onChange: 
     try {
       await kbRecordApi.remove(kbId, deleting.recordId);
       setView({ kind: 'list' });
-      changed();
+      onChange();
     } catch (err) { setError(getErrorMessage(err)); }
     finally { setDeleting(null); setBusy(false); }
   }
@@ -170,7 +172,7 @@ export default function KbRecords({ kbId, onChange }: { kbId: number; onChange: 
     {(view.kind === 'create' || view.kind === 'edit') && <Editor kbId={kbId}
       record={view.kind === 'edit' ? view.record : undefined} onClose={close} onSaved={saved => {
         if (view.kind === 'create') setPage(0);
-        setView({ kind: 'detail', record: saved }); changed();
+        setView({ kind: 'detail', record: saved }); onChange();
       }} />}
     <ConfirmDialog open={deleting !== null} title="删除记录" message={`确定删除记录“${deleting?.title ?? ''}”？`}
       confirmText="确定删除" confirmVariant="danger" loading={busy} onCancel={() => setDeleting(null)} onConfirm={remove} />

@@ -8,6 +8,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -61,6 +62,10 @@ public class KbRecordEntity {
   @Column(name = "updated_at", nullable = false)
   private Instant updatedAt;
 
+  /** 当前索引执行的领取令牌，用于阻止过期任务发布。 */
+  @Column(name = "index_attempt")
+  private UUID indexAttempt;
+
   public KbRecordEntity(long kbId, String title, String content, List<String> features) {
     this.kbId = kbId;
     replace(title, content, features);
@@ -78,5 +83,25 @@ public class KbRecordEntity {
     version++;
     indexStatus = "PENDING";
     indexError = null;
+    indexAttempt = null;
+  }
+
+  public boolean claimIndex(long expectedVersion, UUID attempt) {
+    if (version != expectedVersion || !"PENDING".equals(indexStatus)) {
+      return false;
+    }
+    indexStatus = "PROCESSING";
+    indexAttempt = attempt;
+    return true;
+  }
+
+  public boolean ownsIndex(long expectedVersion, UUID attempt) {
+    return version == expectedVersion && "PROCESSING".equals(indexStatus) && attempt.equals(indexAttempt);
+  }
+
+  public void finishIndex(String state, String error) {
+    indexStatus = state;
+    indexError = error;
+    indexAttempt = null;
   }
 }

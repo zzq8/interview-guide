@@ -36,3 +36,22 @@ export interface KbRecordPage {
   size: number;
   total: number;
 }
+
+export interface RecordSearchHit {
+  recordId: number;
+  title: string;
+  content: string;
+  matchedRoutes: ('QA' | 'QQ')[];
+  bestFeature: { ordinal: number; text: string } | null;
+  qaScore: number | null;
+  qqScore: number | null;
+  score: number;
+}
+
+export interface RecordImportReceipt {
+  outcome: 'IMPORTED' | 'REPLAYED' | 'REJECTED';
+  importId: number | null;
+  importedRows: number;
+  addedRows: number;
+  errors: { row: number | null; column: string | null; reason: string }[];
+}

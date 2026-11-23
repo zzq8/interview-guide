@@ -61,7 +61,7 @@ public abstract class AbstractStreamConsumer<T> {
 
     private void startConsumer() {
         try {
-            redisService.createStreamGroup(streamKey(), groupName());
+            prepareGroup();
             log.info("Redis Stream group is ready: {}", groupName());
         } catch (Exception e) {
             log.warn("Failed to prepare Redis Stream group: groupName={}", groupName(), e);
@@ -163,10 +163,18 @@ public abstract class AbstractStreamConsumer<T> {
 
     private void ackMessage(StreamMessageId messageId) {
         try {
-            redisService.streamAck(streamKey(), groupName(), messageId);
+            acknowledge(messageId);
         } catch (Exception e) {
             log.error("Failed to ack stream message: messageId={}", messageId, e);
         }
+    }
+
+    protected void prepareGroup() {
+        redisService.createStreamGroup(streamKey(), groupName());
+    }
+
+    protected void acknowledge(StreamMessageId id) {
+        redisService.streamAck(streamKey(), groupName(), id);
     }
 
     protected RedisService redisService() {

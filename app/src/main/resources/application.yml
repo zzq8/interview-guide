@@ -352,6 +352,15 @@ app:
       channels: ${APP_VOICE_INTERVIEW_AUDIO_CHANNELS:1}
       chunk-duration: ${APP_VOICE_INTERVIEW_AUDIO_CHUNK_DURATION:2000}  # 2 seconds
 
+  record-kb:
+    search:
+      # 按建库绑定的供应商和模型读取任务 01 的冻结阈值。未填写时仍可建索引。
+      thresholds:
+        dashscope:
+          text-embedding-v3:
+            qa: ${RECORD_KB_QA_THRESHOLD:}
+            qq: ${RECORD_KB_QQ_THRESHOLD:}
+
 management:
   endpoints:
     web:
