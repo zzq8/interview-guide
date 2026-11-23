@@ -241,8 +241,30 @@ public class LlmProviderRegistry {
             .build();
     }
 
-    private EmbeddingModel createEmbeddingModel(String providerId) {
-        ProviderSnapshot config = loadProviderOrThrow(providerId);
+    public record EmbeddingBinding(String providerId, String model, Integer dimensions) {}
+
+    /** Resolves the model and its dimensions from the same provider snapshot without encoding. */
+    public EmbeddingBinding resolveDefaultEmbeddingBinding() {
+        String providerId = resolveDefaultEmbeddingProviderId();
+        if (isBlank(providerId) || (providerRepository == null && properties.getProviders() == null)) {
+            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "未配置默认向量供应商");
+        }
+        ProviderSnapshot config;
+        try {
+            config = loadProviderOrThrow(providerId);
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商不存在或已停用", e);
+        }
+        validateEmbeddingModel(providerId, config);
+        if (isBlank(config.baseUrl()) || isBlank(config.apiKey())) {
+            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商的服务地址或密钥缺失");
+        }
+        Integer dimensions = config.embeddingDimensions() == null
+            ? properties.getEmbeddingDimensions() : config.embeddingDimensions();
+        return new EmbeddingBinding(config.id(), config.embeddingModel(), dimensions);
+    }
+
+    private void validateEmbeddingModel(String providerId, ProviderSnapshot config) {
         if (!config.supportsEmbedding() || isBlank(config.embeddingModel())) {
             throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED,
                 "Provider '" + providerId + "' 未配置可用的 Embedding 模型，无法执行知识库向量化");
@@ -256,6 +278,11 @@ public class LlmProviderRegistry {
                 "Provider '" + providerId + "' 的 Embedding Model 配成了聊天模型 '"
                     + config.embeddingModel() + "'" + suffix);
         }
+    }
+
+    private EmbeddingModel createEmbeddingModel(String providerId) {
+        ProviderSnapshot config = loadProviderOrThrow(providerId);
+        validateEmbeddingModel(providerId, config);
         log.info("[LlmProviderRegistry] Building EmbeddingModel - Provider: {}, BaseUrl: {}, Model: {}",
             providerId, config.baseUrl(), config.embeddingModel());
 

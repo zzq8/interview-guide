@@ -15,6 +15,7 @@ const Interview = lazy(() => import('./pages/InterviewPage'));
 const InterviewHistoryPage = lazy(() => import('./pages/InterviewHistoryPage'));
 const KnowledgeBaseQueryPage = lazy(() => import('./pages/KnowledgeBaseQueryPage'));
 const KnowledgeBaseUploadPage = lazy(() => import('./pages/KnowledgeBaseUploadPage'));
+const RecordKbPage = lazy(() => import('./pages/RecordKbPage'));
 const KnowledgeBaseManagePage = lazy(() => import('./pages/KnowledgeBaseManagePage'));
 const KnowledgeBaseInterviewPage = lazy(() => import('./pages/KnowledgeBaseInterviewLandingPage'));
 const KnowledgeBaseInterviewQuestionsPage = lazy(() => import('./pages/KnowledgeBaseInterviewQuestionsPage'));
@@ -227,6 +228,9 @@ function App() {
 
             {/* 知识库管理 */}
             <Route path="knowledgebase" element={<KnowledgeBaseManagePageWrapper />} />
+
+            <Route path={ROUTES.recordKbs.slice(1)} element={<RecordKbPage />} />
+            <Route path={ROUTE_PATTERNS.recordKb} element={<RecordKbPage />} />
 
             {/* 知识库面试 */}
             <Route path="knowledgebase-interview" element={<KnowledgeBaseInterviewPage />} />
