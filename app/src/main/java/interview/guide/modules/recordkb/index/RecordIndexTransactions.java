@@ -1,16 +1,19 @@
 package interview.guide.modules.recordkb.index;
 
+import interview.guide.common.constant.AsyncTaskStreamConstants;
 import interview.guide.modules.recordkb.entity.KbRecordEntity;
 import interview.guide.modules.recordkb.entity.RecordKbEntity;
 import interview.guide.modules.recordkb.repository.KbRecordRepository;
 import interview.guide.modules.recordkb.repository.RecordKbRepository;
 import interview.guide.modules.recordkb.service.RecordFields;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,13 +25,14 @@ public class RecordIndexTransactions {
   private final RecordKbRepository libraries;
   private final JdbcTemplate jdbc;
   private final RecordEmbeddings embeddings;
+  private final ApplicationEventPublisher events;
 
   record Work(RecordKbEntity kb, List<String> inputs) {}
 
   @Transactional
   public Optional<Work> claim(RecordIndexRequested job, UUID attempt) {
     var current = records.lockRecord(job.kbId(), job.recordId());
-    if (current.isEmpty() || !current.get().claimIndex(job.version(), attempt)) {
+    if (current.isEmpty() || !current.get().claimIndex(job.version(), job.generation(), attempt)) {
       return Optional.empty();
     }
     var record = current.get();
@@ -59,16 +63,29 @@ public class RecordIndexTransactions {
   }
 
   @Transactional
-  public boolean release(RecordIndexRequested job, UUID attempt, String error) {
-    var current = lockOwner(job, attempt);
-    if (current.isEmpty()) {
-      return false;
+  public void fail(RecordIndexRequested job, UUID attempt, String reason, boolean permanent) {
+    lockOwner(job, attempt).ifPresent(record -> retryOrFail(record, reason, permanent));
+  }
+
+  @Transactional
+  public void recoverStale(Instant pendingCutoff, Instant processingCutoff, int batchSize) {
+    for (var record : records.lockStale(pendingCutoff, processingCutoff, batchSize)) {
+      String reason = "PENDING".equals(record.getIndexStatus()) ? "投递后等待领取超时" : "索引处理超时";
+      retryOrFail(record, reason, false);
     }
-    current.get().finishIndex(error == null ? "PENDING" : "FAILED", error);
-    return true;
+  }
+
+  private void retryOrFail(KbRecordEntity record, String reason, boolean permanent) {
+    if (permanent || record.getIndexRetries() >= AsyncTaskStreamConstants.MAX_RETRY_COUNT) {
+      record.finishIndex("FAILED", permanent ? reason : "自动重试已达上限：" + reason);
+      return;
+    }
+    record.queueRetry(false);
+    events.publishEvent(new RecordIndexRequested(record.getKbId(), record.getId(), record.getVersion(),
+        record.getIndexGeneration()));
   }
 
   private Optional<KbRecordEntity> lockOwner(RecordIndexRequested job, UUID attempt) {
-    return records.lockRecord(job.kbId(), job.recordId()).filter(record -> record.ownsIndex(job.version(), attempt));
+    return records.lockRecord(job.kbId(), job.recordId()).filter(record -> record.ownsIndex(job.version(), job.generation(), attempt));
   }
 }

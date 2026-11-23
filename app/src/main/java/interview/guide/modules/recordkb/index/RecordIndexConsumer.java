@@ -15,7 +15,7 @@ public class RecordIndexConsumer extends AbstractStreamConsumer<RecordIndexConsu
   static class Delivery {
     final RecordIndexRequested job;
     final UUID attempt = UUID.randomUUID();
-    boolean claimed;
+    boolean permanent;
     String error = "索引写入失败，请检查数据库连接后重试";
 
     Delivery(RecordIndexRequested job) {
@@ -25,20 +25,22 @@ public class RecordIndexConsumer extends AbstractStreamConsumer<RecordIndexConsu
 
   private final RecordIndexTransactions transactions;
   private final RecordEmbeddings embeddings;
-  private final RecordIndexProducer producer;
 
   public RecordIndexConsumer(RedisService redis, RecordIndexTransactions transactions,
-      RecordEmbeddings embeddings, RecordIndexProducer producer) {
+      RecordEmbeddings embeddings) {
     super(redis);
     this.transactions = transactions;
     this.embeddings = embeddings;
-    this.producer = producer;
   }
 
   @Override
   protected Delivery parsePayload(StreamMessageId id, Map<String, String> fields) {
+    // V04 messages lack a generation. The migration makes their unfinished records eligible for scanning.
+    if (!fields.containsKey("generation")) {
+      return null;
+    }
     return new Delivery(new RecordIndexRequested(Long.parseLong(fields.get("kbId")),
-        Long.parseLong(fields.get("recordId")), Long.parseLong(fields.get("version"))));
+        Long.parseLong(fields.get("recordId")), Long.parseLong(fields.get("version")), Long.parseLong(fields.get("generation"))));
   }
 
   @Override
@@ -52,17 +54,15 @@ public class RecordIndexConsumer extends AbstractStreamConsumer<RecordIndexConsu
     if (work.isEmpty()) {
       return;
     }
-    delivery.claimed = true;
     try {
       var snapshot = work.get();
       var vectors = embeddings.encode(snapshot.kb(), snapshot.inputs());
       transactions.publish(delivery.job, delivery.attempt, snapshot.kb(), vectors);
     } catch (BusinessException ex) {
       delivery.error = ex.getMessage();
-      if (ex.getCode().equals(ErrorCode.PROVIDER_CONFIG_READ_FAILED.getCode())) {
-        transactions.release(delivery.job, delivery.attempt, delivery.error);
-        return;
-      }
+      delivery.permanent = ex instanceof RecordEmbeddings.InvalidEmbeddingResponse
+          || ex.getCode().equals(ErrorCode.PROVIDER_CONFIG_READ_FAILED.getCode())
+          || ex.getCode().equals(ErrorCode.AI_API_KEY_INVALID.getCode());
       throw ex;
     }
   }
@@ -74,14 +74,13 @@ public class RecordIndexConsumer extends AbstractStreamConsumer<RecordIndexConsu
 
   @Override
   protected void retryMessage(Delivery delivery, int retryCount) {
-    if (!delivery.claimed || transactions.release(delivery.job, delivery.attempt, null)) {
-      producer.enqueue(delivery.job, retryCount);
-    }
+    // The database also counts timeout and missed-delivery retries; the Stream counter is not authoritative.
+    transactions.fail(delivery.job, delivery.attempt, delivery.error, delivery.permanent);
   }
 
   @Override
   protected void markFailed(Delivery delivery, String error) {
-    transactions.release(delivery.job, delivery.attempt, delivery.error);
+    transactions.fail(delivery.job, delivery.attempt, delivery.error, delivery.permanent);
   }
 
   @Override

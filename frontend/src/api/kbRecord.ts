@@ -17,5 +17,7 @@ export const kbRecordApi = {
     if (result.code !== 200) throw new Error(result.message || '保存失败');
     return result.data;
   },
+  retry: (kbId: number, id: number, version: number) =>
+    request.post<KbRecord>(`${records(kbId)}/${id}/retry`, { version }),
   remove: (kbId: number, id: number) => request.delete<null>(`${records(kbId)}/${id}`),
 };

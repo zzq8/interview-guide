@@ -50,18 +50,23 @@ public class KbRecordService {
   public KbRecordResponse update(long kbId, long recordId, KbRecordRequest input) {
     var kb = libraries.lockForRecordWrite(kbId).orElseThrow(KbRecordService::missingLibrary);
     var record = records.lockRecord(kbId, recordId).orElseThrow(KbRecordService::missingRecord);
-    if (!(input.version() instanceof Number version)
-        || (!(version instanceof Long) && !(version instanceof Integer)) || version.longValue() < 1) {
-      throw new BusinessException(ErrorCode.BAD_REQUEST, "version 必须为正整数");
-    }
-    if (record.getVersion() != version.longValue()) {
-      throw new BusinessException(ErrorCode.RECORD_VERSION_CONFLICT, "记录已被其他成员修改，请读取最新版本");
-    }
+    requireVersion(input.version(), record.getVersion());
     var fields = validate(kb, input);
     long previousVersion = record.getVersion();
     record.replace(fields.title(), fields.content(), fields.features());
     if (record.getVersion() != previousVersion) {
-      events.publishEvent(new RecordIndexRequested(kbId, recordId, record.getVersion()));
+      events.publishEvent(new RecordIndexRequested(kbId, recordId, record.getVersion(), record.getIndexGeneration()));
+    }
+    return KbRecordResponse.from(record);
+  }
+
+  @Transactional
+  public KbRecordResponse retry(long kbId, long recordId, Object inputVersion) {
+    var record = records.lockRecord(kbId, recordId).orElseThrow(KbRecordService::missingRecord);
+    requireVersion(inputVersion, record.getVersion());
+    if ("FAILED".equals(record.getIndexStatus())) {
+      record.queueRetry(true);
+      events.publishEvent(new RecordIndexRequested(kbId, recordId, record.getVersion(), record.getIndexGeneration()));
     }
     return KbRecordResponse.from(record);
   }
@@ -69,6 +74,16 @@ public class KbRecordService {
   @Transactional
   public void delete(long kbId, long recordId) {
     records.delete(records.lockRecord(kbId, recordId).orElseThrow(KbRecordService::missingRecord));
+  }
+
+  private static void requireVersion(Object inputVersion, long currentVersion) {
+    if (!(inputVersion instanceof Number version)
+        || (!(version instanceof Long) && !(version instanceof Integer)) || version.longValue() < 1) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST, "version 必须为正整数");
+    }
+    if (currentVersion != version.longValue()) {
+      throw new BusinessException(ErrorCode.RECORD_VERSION_CONFLICT, "记录已被其他成员修改，请读取最新版本");
+    }
   }
 
   private RecordFields validate(RecordKbEntity kb, KbRecordRequest input) {

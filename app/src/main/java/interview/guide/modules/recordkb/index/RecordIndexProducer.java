@@ -8,8 +8,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 @Component
-public class RecordIndexProducer extends AbstractStreamProducer<RecordIndexProducer.Message> {
-  record Message(RecordIndexRequested job, int retry) {}
+public class RecordIndexProducer extends AbstractStreamProducer<RecordIndexRequested> {
 
   public RecordIndexProducer(RedisService redis) {
     super(redis);
@@ -17,11 +16,7 @@ public class RecordIndexProducer extends AbstractStreamProducer<RecordIndexProdu
 
   @TransactionalEventListener
   public void onCommit(RecordIndexRequested job) {
-    enqueue(job, 0);
-  }
-
-  boolean enqueue(RecordIndexRequested job, int retry) {
-    return sendTask(new Message(job, retry));
+    sendTask(job);
   }
 
   @Override
@@ -41,19 +36,18 @@ public class RecordIndexProducer extends AbstractStreamProducer<RecordIndexProdu
   }
 
   @Override
-  protected Map<String, String> buildMessage(Message message) {
-    var job = message.job();
+  protected Map<String, String> buildMessage(RecordIndexRequested job) {
     return Map.of("kbId", Long.toString(job.kbId()), "recordId", Long.toString(job.recordId()),
-        "version", Long.toString(job.version()), AsyncTaskStreamConstants.FIELD_RETRY_COUNT, Integer.toString(message.retry()));
+        "version", Long.toString(job.version()), "generation", Long.toString(job.generation()));
   }
 
   @Override
-  protected String payloadIdentifier(Message message) {
-    return message.job().toString();
+  protected String payloadIdentifier(RecordIndexRequested job) {
+    return job.toString();
   }
 
   @Override
-  protected void onSendFailed(Message message, String error) {
+  protected void onSendFailed(RecordIndexRequested job, String error) {
     // 业务记录已经提交，保留 PENDING 以便重新投递。
   }
 }

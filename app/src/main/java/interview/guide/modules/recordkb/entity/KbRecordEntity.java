@@ -66,6 +66,18 @@ public class KbRecordEntity {
   @Column(name = "index_attempt")
   private UUID indexAttempt;
 
+  /** 当前内容版本的投递代次，每次重新排队时递增，用于拒绝旧消息。 */
+  @Column(name = "index_generation", nullable = false)
+  private long indexGeneration;
+
+  /** 本轮首次投递之外，已经预留的自动重试次数。 */
+  @Column(name = "index_retries", nullable = false)
+  private int indexRetries;
+
+  /** 当前索引任务最近一次领取、排队或结束的时刻。 */
+  @Column(name = "index_progress_at", nullable = false)
+  private Instant indexProgressAt;
+
   public KbRecordEntity(long kbId, String title, String content, List<String> features) {
     this.kbId = kbId;
     replace(title, content, features);
@@ -81,25 +93,34 @@ public class KbRecordEntity {
     this.features = List.copyOf(features);
     updatedAt = Instant.now();
     version++;
-    indexStatus = "PENDING";
-    indexError = null;
-    indexAttempt = null;
+    indexGeneration = 0;
+    indexRetries = 0;
+    finishIndex("PENDING", null);
   }
 
-  public boolean claimIndex(long expectedVersion, UUID attempt) {
-    if (version != expectedVersion || !"PENDING".equals(indexStatus)) {
+  public boolean claimIndex(long expectedVersion, long generation, UUID attempt) {
+    if (version != expectedVersion || indexGeneration != generation || !"PENDING".equals(indexStatus)) {
       return false;
     }
     indexStatus = "PROCESSING";
     indexAttempt = attempt;
+    indexProgressAt = Instant.now();
     return true;
   }
 
-  public boolean ownsIndex(long expectedVersion, UUID attempt) {
-    return version == expectedVersion && "PROCESSING".equals(indexStatus) && attempt.equals(indexAttempt);
+  public boolean ownsIndex(long expectedVersion, long generation, UUID attempt) {
+    return version == expectedVersion && indexGeneration == generation
+        && "PROCESSING".equals(indexStatus) && attempt.equals(indexAttempt);
+  }
+
+  public void queueRetry(boolean manual) {
+    indexGeneration++;
+    indexRetries = manual ? 0 : indexRetries + 1;
+    finishIndex("PENDING", null);
   }
 
   public void finishIndex(String state, String error) {
+    indexProgressAt = Instant.now();
     indexStatus = state;
     indexError = error;
     indexAttempt = null;

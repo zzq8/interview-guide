@@ -2,6 +2,7 @@ package interview.guide.modules.recordkb.repository;
 
 import interview.guide.modules.recordkb.entity.KbRecordEntity;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -52,4 +53,14 @@ public interface KbRecordRepository extends JpaRepository<KbRecordEntity, Long> 
       SELECT id FROM inserted ORDER BY id
       """, nativeQuery = true)
   List<Long> insertInitialVersions(@Param("kbId") long kbId, @Param("rows") String rows);
+
+  // Lock the exact eligible rows before deciding their next generation. Other scanners skip them.
+  @Query(value = """
+      SELECT * FROM record_kb_record
+      WHERE (index_status = 'PENDING' AND index_progress_at <= :pending)
+         OR (index_status = 'PROCESSING' AND index_progress_at <= :processing)
+      ORDER BY index_progress_at, id LIMIT :batch FOR UPDATE SKIP LOCKED
+      """, nativeQuery = true)
+  List<KbRecordEntity> lockStale(@Param("pending") Instant pending, @Param("processing") Instant processing,
+      @Param("batch") int batch);
 }

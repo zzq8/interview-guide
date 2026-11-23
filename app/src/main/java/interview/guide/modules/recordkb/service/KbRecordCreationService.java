@@ -31,7 +31,7 @@ public class KbRecordCreationService {
     }
     var ids = records.insertInitialVersions(kbId, rows);
     for (long id : ids) {
-      events.publishEvent(new RecordIndexRequested(kbId, id, 1L));
+      events.publishEvent(new RecordIndexRequested(kbId, id, 1L, 0));
     }
     return ids;
   }

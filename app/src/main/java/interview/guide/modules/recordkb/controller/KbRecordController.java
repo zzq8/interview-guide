@@ -4,6 +4,7 @@ import interview.guide.common.exception.ErrorCode;
 import interview.guide.common.result.Result;
 import interview.guide.modules.recordkb.dto.KbRecordRequest;
 import interview.guide.modules.recordkb.dto.KbRecordResponse;
+import interview.guide.modules.recordkb.dto.KbRecordRetryRequest;
 import interview.guide.modules.recordkb.dto.RecordKbPageRequest;
 import interview.guide.modules.recordkb.service.KbRecordService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -55,6 +56,13 @@ public class KbRecordController {
   public Result<KbRecordResponse> update(@PathVariable("kbId") long kbId, @PathVariable("recordId") long recordId,
       @RequestBody KbRecordRequest input) {
     return Result.success(service.update(kbId, recordId, input));
+  }
+
+  @PostMapping("/{recordId}/retry")
+  @Operation(summary = "重试当前版本的失败索引", description = "仅 FAILED 开启新一轮；其他状态原样返回。版本过期返回业务码 409。")
+  public Result<KbRecordResponse> retry(@PathVariable("kbId") long kbId, @PathVariable("recordId") long recordId,
+      @RequestBody KbRecordRetryRequest request) {
+    return Result.success(service.retry(kbId, recordId, request.version()));
   }
 
   @DeleteMapping("/{recordId}")

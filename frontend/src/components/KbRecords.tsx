@@ -132,6 +132,21 @@ export default function KbRecords({ kbId, revision, onChange }: { kbId: number; 
     finally { setBusy(false); }
   }
 
+  async function retry(record: KbRecord) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const current = await kbRecordApi.retry(kbId, record.recordId, record.version);
+      setView({ kind: 'detail', record: current });
+      onChange();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function remove() {
     if (!deleting) return;
     setBusy(true);
@@ -164,9 +179,11 @@ export default function KbRecords({ kbId, revision, onChange }: { kbId: number; 
     {view.kind === 'detail' && <>
       <RecordText record={view.record} />
       <div className="flex gap-2">
-        <button className={button} onClick={() => setView({ kind: 'edit', record: view.record })}>编辑记录</button>
-        <button className={button} onClick={() => setDeleting(view.record)}>删除记录</button>
-        <button className={button} onClick={close}>返回记录列表</button>
+        {view.record.indexStatus === 'FAILED' &&
+          <button className={button} disabled={busy} onClick={() => retry(view.record)}>重试索引</button>}
+        <button className={button} disabled={busy} onClick={() => setView({ kind: 'edit', record: view.record })}>编辑记录</button>
+        <button className={button} disabled={busy} onClick={() => setDeleting(view.record)}>删除记录</button>
+        <button className={button} disabled={busy} onClick={close}>返回记录列表</button>
       </div>
     </>}
     {(view.kind === 'create' || view.kind === 'edit') && <Editor kbId={kbId}
