@@ -11,8 +11,8 @@ public record RecordKbResponse(
       @JsonProperty("READY") long ready,
       @JsonProperty("FAILED") long failed) {}
 
-  public static RecordKbResponse from(RecordKbEntity kb) {
+  public static RecordKbResponse from(RecordKbEntity kb, StatusCounts counts) {
     return new RecordKbResponse(kb.getId(), kb.getName(), kb.getDescription(),
-        0, new StatusCounts(0, 0, 0, 0));
+        counts.pending() + counts.processing() + counts.ready() + counts.failed(), counts);
   }
 }

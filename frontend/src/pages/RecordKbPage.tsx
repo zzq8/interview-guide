@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, FileSpreadsheet, Library, Pencil, Plus, Trash2 } from 'lucide-react';
 import { recordKbApi } from '../api/recordKb';
 import { getErrorMessage } from '../api/request';
+import KbRecords, { recordStatusNames as statusNames } from '../components/KbRecords';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { ROUTES } from '../constants/routes';
 import type { RecordKb, RecordKbInput, RecordKbPage as PageData } from '../types/recordKb';
@@ -116,7 +117,6 @@ function LibraryList() {
   );
 }
 
-const statusNames = { PENDING: '待索引', PROCESSING: '索引中', READY: '可检索', FAILED: '索引失败' } as const;
 
 function LibraryDetail({ id }: { id: string }) {
   const navigate = useNavigate();
@@ -125,13 +125,14 @@ function LibraryDetail({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
     let current = true;
     recordKbApi.get(id)
       .then(result => { if (current) setLibrary(result); })
       .catch(err => { if (current) setError(getErrorMessage(err)); });
     return () => { current = false; };
-  }, [id]);
+  }, [id, revision]);
 
   async function prepareDelete() {
     setBusy(true);
@@ -185,7 +186,6 @@ function LibraryDetail({ id }: { id: string }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-xl">记录（{library.recordCount}）</h2>
             <div className="flex gap-2">
-              <button className={secondary} disabled title="记录录入尚未开放"><Plus size={16} />新增记录</button>
               <button className={secondary} disabled title="Excel 导入尚未开放"><FileSpreadsheet size={16} />导入 Excel</button>
             </div>
           </div>
@@ -194,6 +194,7 @@ function LibraryDetail({ id }: { id: string }) {
               <div key={status}><dt className="dark-text-muted text-sm">{statusNames[status]}</dt><dd className="mt-1 text-xl font-semibold">{library.statusCounts[status]}</dd></div>
             ))}
           </dl>
+          <KbRecords kbId={library.kbId} onChange={() => setRevision(r => r + 1)} />
         </section>
         <ConfirmDialog open={confirming} title="删除知识库" message={`确定删除“${library.name}”及其中的 ${library.recordCount} 条记录？`}
           confirmText="确定删除" confirmVariant="danger" onCancel={() => setConfirming(false)} onConfirm={remove} loading={busy} />

@@ -15,3 +15,24 @@ export interface RecordKbPage {
   size: number;
   total: number;
 }
+
+export interface RecordFields {
+  title: string;
+  content: string;
+  features: string[];
+}
+
+export interface KbRecord extends RecordFields {
+  kbId: number;
+  recordId: number;
+  version: number;
+  indexStatus: keyof RecordKb['statusCounts'];
+  indexError: string | null;
+}
+
+export interface KbRecordPage {
+  items: KbRecord[];
+  page: number;
+  size: number;
+  total: number;
+}

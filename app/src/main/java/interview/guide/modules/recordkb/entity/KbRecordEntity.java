@@ -1,0 +1,82 @@
+package interview.guide.modules.recordkb.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+import java.util.List;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+@Entity
+@Table(name = "record_kb_record")
+@Getter
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+public class KbRecordEntity {
+  /** 记录标识。 */
+  @Id
+  @GeneratedValue(strategy = GenerationType.IDENTITY)
+  private Long id;
+
+  /** 记录所属的共享知识库。 */
+  @Column(name = "kb_id", nullable = false, updatable = false)
+  private long kbId;
+
+  /** 与正文一起参与 QA 编码的标题。 */
+  @Column(nullable = false, columnDefinition = "text")
+  private String title;
+
+  /** 命中后展示的完整答案。 */
+  @Column(nullable = false, columnDefinition = "text")
+  private String content;
+
+  /** 按录入顺序保存的 QQ 问法。 */
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(nullable = false)
+  private List<String> features;
+
+  /** 业务内容版本，从 1 开始。 */
+  @Column(nullable = false)
+  private long version;
+
+  /** 当前版本的索引状态，取 PENDING、PROCESSING、READY 或 FAILED。 */
+  @Column(name = "index_status", nullable = false, length = 16)
+  private String indexStatus;
+
+  /** 当前版本索引失败的原因。 */
+  @Column(name = "index_error", columnDefinition = "text")
+  private String indexError;
+
+  /** 记录首次保存的时刻。 */
+  @Column(name = "created_at", nullable = false, updatable = false)
+  private Instant createdAt;
+
+  /** 内容最近一次实际变更的时刻。 */
+  @Column(name = "updated_at", nullable = false)
+  private Instant updatedAt;
+
+  public KbRecordEntity(long kbId, String title, String content, List<String> features) {
+    this.kbId = kbId;
+    replace(title, content, features);
+    createdAt = updatedAt;
+  }
+
+  public void replace(String title, String content, List<String> features) {
+    if (title.equals(this.title) && content.equals(this.content) && features.equals(this.features)) {
+      return;
+    }
+    this.title = title;
+    this.content = content;
+    this.features = List.copyOf(features);
+    updatedAt = Instant.now();
+    version++;
+    indexStatus = "PENDING";
+    indexError = null;
+  }
+}
