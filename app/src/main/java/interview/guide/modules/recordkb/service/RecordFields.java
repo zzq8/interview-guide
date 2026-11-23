@@ -8,8 +8,18 @@ public record RecordFields(String title, String content, List<String> features) 
   private static final Pattern LINE_BREAK = Pattern.compile("\\R");
 
   public static RecordFields normalize(Object titleInput, Object contentInput, List<?> inputs) {
-    String title = requiredText(titleInput, "title");
-    String content = requiredText(contentInput, "content").replace("\r\n", "\n").replace('\r', '\n');
+    return new RecordFields(titleOf(titleInput), contentOf(contentInput), featuresOf(inputs));
+  }
+
+  static String titleOf(Object value) {
+    return requiredText(value, "title");
+  }
+
+  static String contentOf(Object value) {
+    return requiredText(value, "content").replace("\r\n", "\n").replace('\r', '\n');
+  }
+
+  static List<String> featuresOf(List<?> inputs) {
     if (inputs == null) {
       throw new RecordFieldException("features", "features 必须是数组，清空请提交 []");
     }
@@ -26,7 +36,7 @@ public record RecordFields(String title, String content, List<String> features) 
     if (unique.size() > 10) {
       throw new RecordFieldException("features", "features 最多可保存 10 条不同问法");
     }
-    return new RecordFields(title, content, List.copyOf(unique));
+    return List.copyOf(unique);
   }
 
   public String qaText() {

@@ -94,12 +94,14 @@ function Editor({ kbId, record, onClose, onSaved }: {
   </form>;
 }
 
-type View = { kind: 'list' } | { kind: 'create' } | { kind: 'detail' | 'edit'; record: KbRecord };
+type View = { kind: 'list' } | { kind: 'create' } | { kind: 'detail'; recordId: number } | { kind: 'edit'; record: KbRecord };
 
 export default function KbRecords({ kbId, revision, onChange }: { kbId: number; revision: number; onChange: () => void }) {
   const [page, setPage] = useState(0);
   const [data, setData] = useState<KbRecordPage | null>(null);
   const [view, setView] = useState<View>({ kind: 'list' });
+  const [detail, setDetail] = useState<KbRecord | null>(null);
+  const detailId = view.kind === 'detail' ? view.recordId : null;
   const [deleting, setDeleting] = useState<KbRecord | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -111,34 +113,33 @@ export default function KbRecords({ kbId, revision, onChange }: { kbId: number; 
     kbRecordApi.list(kbId, page).then(result => {
       if (!current) return;
       if (result.items.length === 0 && page > 0) setPage(Math.max(0, Math.ceil(result.total / result.size) - 1));
-      else {
-        setData(result);
-        setView(previous => {
-          if (previous.kind !== 'detail') return previous;
-          const fresh = result.items.find(item => item.recordId === previous.record.recordId);
-          return fresh ? { kind: 'detail', record: fresh } : previous;
-        });
-      }
+      else setData(result);
     }).catch(err => { if (current) setError(getErrorMessage(err)); });
     return () => { current = false; };
   }, [kbId, page, revision]);
 
 
-  async function open(id: number) {
-    setBusy(true);
-    setError('');
-    try { setView({ kind: 'detail', record: await kbRecordApi.get(kbId, id) }); }
-    catch (err) { setError(getErrorMessage(err)); }
-    finally { setBusy(false); }
-  }
+  useEffect(() => {
+    if (detailId === null) return;
+    let current = true;
+    setDetail(null);
+    kbRecordApi.get(kbId, detailId)
+      .then(result => { if (current) setDetail(result); })
+      .catch(err => {
+        if (current) {
+          setView({ kind: 'list' });
+          setError(getErrorMessage(err));
+        }
+      });
+    return () => { current = false; };
+  }, [kbId, detailId, revision]);
 
   async function retry(record: KbRecord) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      const current = await kbRecordApi.retry(kbId, record.recordId, record.version);
-      setView({ kind: 'detail', record: current });
+      await kbRecordApi.retry(kbId, record.recordId, record.version);
       onChange();
     } catch (err) {
       setError(getErrorMessage(err));
@@ -166,7 +167,9 @@ export default function KbRecords({ kbId, revision, onChange }: { kbId: number; 
       {data && <>
         {!data.items.length && <p>暂无记录</p>}
         <ul className="divide-y">{data.items.map(r => <li key={r.recordId} className="flex items-center justify-between gap-2 py-2">
-          <button disabled={busy} className="break-words text-left underline" onClick={() => open(r.recordId)}>{r.title}</button>
+          <button disabled={busy} className="break-words text-left underline" onClick={() => {
+            setError(''); setDetail(null); setView({ kind: 'detail', recordId: r.recordId });
+          }}>{r.title}</button>
           <small>#{r.recordId} · {recordStatusNames[r.indexStatus]}</small>
         </li>)}</ul>
         <div className="flex items-center gap-3">
@@ -176,20 +179,21 @@ export default function KbRecords({ kbId, revision, onChange }: { kbId: number; 
         </div>
       </>}
     </>}
-    {view.kind === 'detail' && <>
-      <RecordText record={view.record} />
+    {view.kind === 'detail' && !detail && <p role="status">加载记录中…</p>}
+    {view.kind === 'detail' && detail && <>
+      <RecordText record={detail} />
       <div className="flex gap-2">
-        {view.record.indexStatus === 'FAILED' &&
-          <button className={button} disabled={busy} onClick={() => retry(view.record)}>重试索引</button>}
-        <button className={button} disabled={busy} onClick={() => setView({ kind: 'edit', record: view.record })}>编辑记录</button>
-        <button className={button} disabled={busy} onClick={() => setDeleting(view.record)}>删除记录</button>
+        {detail.indexStatus === 'FAILED' &&
+          <button className={button} disabled={busy} onClick={() => retry(detail)}>重试索引</button>}
+        <button className={button} disabled={busy} onClick={() => setView({ kind: 'edit', record: detail })}>编辑记录</button>
+        <button className={button} disabled={busy} onClick={() => setDeleting(detail)}>删除记录</button>
         <button className={button} disabled={busy} onClick={close}>返回记录列表</button>
       </div>
     </>}
     {(view.kind === 'create' || view.kind === 'edit') && <Editor kbId={kbId}
       record={view.kind === 'edit' ? view.record : undefined} onClose={close} onSaved={saved => {
         if (view.kind === 'create') setPage(0);
-        setView({ kind: 'detail', record: saved }); onChange();
+        setDetail(saved); setView({ kind: 'detail', recordId: saved.recordId }); onChange();
       }} />}
     <ConfirmDialog open={deleting !== null} title="删除记录" message={`确定删除记录“${deleting?.title ?? ''}”？`}
       confirmText="确定删除" confirmVariant="danger" loading={busy} onCancel={() => setDeleting(null)} onConfirm={remove} />

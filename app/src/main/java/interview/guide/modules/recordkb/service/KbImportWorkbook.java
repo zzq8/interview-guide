@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
+import java.util.stream.StreamSupport;
 import lombok.RequiredArgsConstructor;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
@@ -48,22 +50,34 @@ public class KbImportWorkbook {
     var errors = new ArrayList<>(source.errors());
     for (SourceRow row : source.rows()) {
       var values = row.values();
-      var features = values.getOrDefault("features", "").split("\\r\\n|\\r|\\n", -1);
-      try {
-        var fields = RecordFields.normalize(values.get("title"), values.get("content"), List.of(features));
-        budget.validate(model, fields);
-        rows.add(fields);
-      } catch (RecordFieldException e) {
-        String column = e.getField();
-        if (column.startsWith("features")) {
-          column = "features";
-        } else if (column.equals("title/content")) {
-          column = "content";
+      var title = readField(row, "title", () -> RecordFields.titleOf(values.get("title")), errors);
+      var content = readField(row, "content", () -> RecordFields.contentOf(values.get("content")), errors);
+      var questions = readField(row, "features",
+          () -> RecordFields.featuresOf(List.of(values.getOrDefault("features", "").split("\\r\\n|\\r|\\n", -1))), errors);
+      if (title != null && content != null && questions != null) {
+        var fields = new RecordFields(title, content, questions);
+        try {
+          budget.validate(model, fields);
+          rows.add(fields);
+        } catch (RecordFieldException e) {
+          String column = e.getField().startsWith("features") ? "features" : e.getField();
+          errors.add(new CellError(row.number(), column, e.getMessage()));
         }
-        errors.add(new CellError(row.number(), column, e.getMessage()));
       }
     }
     return new Parsed(rows, errors);
+  }
+
+  private static <T> T readField(SourceRow row, String name, Supplier<T> normalize, List<CellError> errors) {
+    if (row.values().containsKey(name) && row.values().get(name) == null) {
+      return null; // The cell type error already identifies this field.
+    }
+    try {
+      return normalize.get();
+    } catch (RecordFieldException e) {
+      errors.add(new CellError(row.number(), name, e.getMessage()));
+      return null;
+    }
   }
 
   private SourceSheet readSheet(Sheet sheet) {
@@ -71,6 +85,10 @@ public class KbImportWorkbook {
     var errors = new ArrayList<CellError>();
     Map<Integer, String> columns = headers(sheet.getRow(0), errors);
     if (!errors.isEmpty()) {
+      if (columns.isEmpty() && StreamSupport.stream(sheet.spliterator(), false)
+          .flatMap(row -> StreamSupport.stream(row.spliterator(), false)).allMatch(KbImportWorkbook::empty)) {
+        return new SourceSheet(List.of(), List.of(new CellError(null, null, "没有可导入记录")));
+      }
       return new SourceSheet(List.of(), errors);
     }
     int nonempty = 0;
@@ -79,7 +97,6 @@ public class KbImportWorkbook {
         continue;
       }
       int rowNumber = row.getRowNum() + 1;
-      int before = errors.size();
       var values = new HashMap<String, String>();
       boolean hasData = false;
       for (Cell cell : row) {
@@ -91,6 +108,7 @@ public class KbImportWorkbook {
         if (column == null) {
           errors.add(new CellError(rowNumber, letter(cell), "表头以外的列含有数据"));
         } else if (cell.getCellType() != CellType.STRING) {
+          values.put(column, null);
           errors.add(new CellError(rowNumber, column, "请使用文本单元格，公式、数值和日期不能导入"));
         } else {
           values.put(column, cell.getStringCellValue());
@@ -103,9 +121,7 @@ public class KbImportWorkbook {
         errors.add(new CellError(rowNumber, null, "每份工作簿最多包含 1,000 个非空数据行"));
         break;
       }
-      if (before == errors.size()) {
-        rows.add(new SourceRow(rowNumber, values));
-      }
+      rows.add(new SourceRow(rowNumber, values));
     }
     if (nonempty == 0) {
       errors.add(new CellError(null, null, "没有可导入记录"));

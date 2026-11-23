@@ -12,23 +12,6 @@ export default function KbExcelImport({ kbId, onImported }: { kbId: number; onIm
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  async function download() {
-    setError('');
-    setBusy(true);
-    try {
-      const url = URL.createObjectURL(await recordKbApi.template(kbId));
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = 'record-kb-template.xlsx';
-      anchor.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!file || busy) return;
@@ -38,7 +21,7 @@ export default function KbExcelImport({ kbId, onImported }: { kbId: number; onIm
     try {
       const result = await recordKbApi.importWorkbook(kbId, file);
       setReceipt(result);
-      if (result.outcome === 'IMPORTED') onImported();
+      if (result.outcome !== 'REJECTED') onImported();
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -50,15 +33,15 @@ export default function KbExcelImport({ kbId, onImported }: { kbId: number; onIm
     <h3 className="font-semibold">Excel 导入</h3>
     <p className="dark-text-muted text-sm">使用单工作表 .xlsx，每行一条记录，同一单元格内换行填写多条问法。每次最多 1,000 条、5 MiB。</p>
     <form className="flex flex-wrap items-center gap-3" onSubmit={submit}>
-      <button type="button" className={button} disabled={busy} onClick={download}>下载样表</button>
+      <a className={button} href={`${import.meta.env.BASE_URL}templates/record-kb-template.xlsx`} download>下载样表</a>
       <input type="file" aria-label="选择 Excel 工作簿" accept=".xlsx" disabled={busy}
         onChange={e => { setFile(e.target.files?.[0] ?? null); setReceipt(null); setError(''); }} />
       <button className={button} disabled={!file || busy}>导入 Excel</button>
     </form>
     {error && <p role="alert" className="text-red-600">{error}</p>}
     {receipt && <div className="space-y-2">
-      <p role="status">{outcomes[receipt.outcome]} · 本次新增 {receipt.addedRows} 条
-        {receipt.importId !== null && <> · 首次导入 {receipt.importedRows} 条 · 批次 #{receipt.importId}</>}</p>
+      <p role="status">{outcomes[receipt.outcome]} · 本次新增 {receipt.addedRows} 条 · 首次导入 {receipt.importedRows} 条
+        {receipt.importId !== null && <> · 批次 #{receipt.importId}</>}</p>
       {receipt.errors.length > 0 && <table className="w-full text-left text-sm">
         <thead><tr><th>Excel 行</th><th>列</th><th>原因</th></tr></thead>
         <tbody>{receipt.errors.map((item, i) => <tr key={i}><td>{item.row ?? '工作簿'}</td>

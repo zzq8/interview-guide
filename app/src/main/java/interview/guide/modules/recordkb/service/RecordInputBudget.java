@@ -20,7 +20,10 @@ public class RecordInputBudget {
 
   public void validate(String model, RecordFields fields) {
     int budget = limitFor(model);
-    check(fields.qaText(), budget, "title/content");
+    if (estimator.estimate(fields.qaText()) > budget) {
+      String field = estimator.estimate("标题：" + fields.title() + "\n正文：") > budget ? "title" : "content";
+      throw new RecordFieldException(field, field + " 与标题正文模板组合后超出模型输入预算（" + budget + " token）");
+    }
     for (int i = 0; i < fields.features().size(); i++) {
       check(fields.features().get(i), budget, "features[" + i + "]");
     }

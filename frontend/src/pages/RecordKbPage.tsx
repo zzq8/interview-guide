@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, ChevronRight, Library, Pencil, Plus, Trash2 } from 'lucide-react';
-import { recordKbApi } from '../api/recordKb';
+import { LibraryNotFound, recordKbApi } from '../api/recordKb';
 import { getErrorMessage } from '../api/request';
 import KbRecords, { recordStatusNames as statusNames } from '../components/KbRecords';
 import KbExcelImport from '../components/KbExcelImport';
@@ -128,11 +128,18 @@ function LibraryDetail({ id }: { id: string }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  function showReadError(err: unknown) {
+    if (err instanceof LibraryNotFound) setLibrary(null);
+    setError(getErrorMessage(err));
+  }
+
   useEffect(() => {
     let current = true;
     recordKbApi.get(id)
-      .then(result => { if (current) setLibrary(result); })
-      .catch(err => { if (current) setError(getErrorMessage(err)); });
+      .then(result => {
+        if (current) { setLibrary(result); setError(''); }
+      })
+      .catch(err => { if (current) showReadError(err); });
     return () => { current = false; };
   }, [id, revision]);
 
@@ -143,7 +150,7 @@ function LibraryDetail({ id }: { id: string }) {
       setLibrary(await recordKbApi.get(id));
       setConfirming(true);
     } catch (err) {
-      setError(getErrorMessage(err));
+      showReadError(err);
     } finally {
       setBusy(false);
     }

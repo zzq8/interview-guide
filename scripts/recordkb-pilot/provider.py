@@ -38,6 +38,7 @@ def embed(texts):
     request = Request(ENDPOINT, data=json.dumps(payload).encode(),
                       headers={"Authorization": "Bearer " + api_key(), "Content-Type": "application/json"})
     opener = build_opener(NoRedirect())
+    rate_limits = 0
     for attempt in range(4):
         try:
             with opener.open(request, timeout=30) as response:
@@ -45,6 +46,8 @@ def embed(texts):
                 limits = {k.lower(): v for k, v in response.headers.items() if "ratelimit" in k.lower()}
             break
         except HTTPError as error:
+            if error.code == 429:
+                rate_limits += 1
             if error.code not in (429, 500, 502, 503, 504) or attempt == 3:
                 raise RuntimeError(f"DashScope HTTP {error.code}") from None
             delay = error.headers.get("Retry-After", "")
@@ -60,7 +63,7 @@ def embed(texts):
     for vector in vectors:
         if len(vector) != DIMENSIONS or not all(map(math.isfinite, vector)) or not any(vector):
             raise ValueError("返回无效余弦向量")
-    return vectors, {"retries": attempt, "tokens": result["usage"]["total_tokens"], "quota_headers": limits}
+    return vectors, {"retries": attempt, "rate_limit_count": rate_limits, "tokens": result["usage"]["total_tokens"], "quota_headers": limits}
 
 
 if __name__ == "__main__":

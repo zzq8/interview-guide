@@ -10,6 +10,7 @@ import org.redisson.api.RKeys;
 import org.redisson.api.RList;
 import org.redisson.api.RLock;
 import org.redisson.api.RMap;
+import org.redisson.api.RScript;
 import org.redisson.api.RStream;
 import org.redisson.api.RedissonClient;
 import org.redisson.api.options.KeysScanOptions;
@@ -488,10 +489,12 @@ public class RedisService {
 
     /** 仅供单消费者组独占的 Stream 使用，已确认的消息无需继续保留。 */
     public void ackAndRemove(String streamKey, String groupName, StreamMessageId id) {
-        RStream<String, String> stream = redissonClient.getStream(streamKey, StringCodec.INSTANCE);
-        if (stream.ack(groupName, id) > 0) {
-            stream.remove(id);
-        }
+        redissonClient.getScript(StringCodec.INSTANCE).eval(RScript.Mode.READ_WRITE, """
+            if redis.call('XACK', KEYS[1], ARGV[1], ARGV[2]) == 1 then
+                return redis.call('XDEL', KEYS[1], ARGV[2])
+            end
+            return 0
+            """, RScript.ReturnType.LONG, List.of(streamKey), groupName, id.toString());
     }
 
     /**

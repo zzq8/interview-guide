@@ -63,10 +63,13 @@ def run(path, consumers, kind):
     for key in ("queue_s", "embedding_s", "commit_s"):
         times = sorted(row[key] for row in measured)
         summary[key] = {"mean": mean(times), "p95": times[math.ceil(.95*len(times))-1], "max": max(times)}
+    tokens = sum(row["tokens"] for row in measured)
     return {"timestamp": datetime.now(timezone.utc).isoformat(), "machine": platform.platform(),
             "python": platform.python_version(), "store": kind, "database_versions": db.versions, "model": MODEL, "dimensions": DIMENSIONS,
             "template": TEMPLATE, "consumers": consumers, "rows": len(rows), "segments": stored[0],
-            "tokens": sum(r["tokens"] for r in measured), "retries": sum(r["retries"] for r in measured),
+            "tokens": tokens, "tokens_per_minute": tokens * 60 / elapsed,
+            "retries": sum(r["retries"] for r in measured),
+            "rate_limit_count": sum(r["rate_limit_count"] for r in measured),
             "parse_s": available-started, "first_commit_s": min(r["ready_s"] for r in measured), "total_s": elapsed,
             "rows_per_minute": len(rows)*60/elapsed, "segments_per_minute": stored[0]*60/elapsed,
             "timings": summary, "samples": measured}
