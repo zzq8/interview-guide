@@ -826,6 +826,7 @@ public class LlmProviderConfigService {
 
       RestClient restClient = RestClient.builder()
           .defaultHeader("Authorization", "Bearer " + config.apiKey())
+              .defaultHeader("x-opencode-session", "test")
           .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build(settings))
           .build();
 

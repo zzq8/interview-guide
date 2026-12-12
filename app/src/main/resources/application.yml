@@ -96,7 +96,7 @@ spring:
 # Application custom configuration
 app:
   ai:
-    default-provider: dashscope
+    default-provider: ${APP_AI_DEFAULT_PROVIDER:dashscope}
     default-embedding-provider: dashscope
     embedding-dimensions: ${APP_AI_EMBEDDING_DIMENSIONS:1024}
     security:
@@ -144,6 +144,12 @@ app:
         embedding-model: embedding-3
         embedding-dimensions: 1024
         supports-embedding: true
+      # OpenCode Go 订阅（OpenAI 兼容） https://opencode.ai/go
+      opencode-go:
+        base-url: ${PROVIDER_OPENCODE_GO_BASE_URL:https://opencode.ai/zen/go/v1}
+        api-key: ${PROVIDER_OPENCODE_GO_API_KEY:}
+        model: ${PROVIDER_OPENCODE_GO_MODEL:glm-5.3-flash}
+        supports-embedding: false
     advisors:
       enabled: ${APP_AI_ADVISORS_ENABLED:true}
       tool-call-enabled: ${APP_AI_ADVISORS_TOOL_CALL_ENABLED:true}

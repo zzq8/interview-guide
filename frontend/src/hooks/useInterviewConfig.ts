@@ -39,14 +39,22 @@ export interface InterviewConfigState {
 
 export function useInterviewConfig(options?: {
   defaultMode?: InterviewMode;
+  defaultSkillId?: string;
+  defaultDifficulty?: Difficulty;
   defaultResumeId?: number;
   autoLoad?: boolean;
 }) {
-  const { defaultMode = 'text', defaultResumeId, autoLoad = true } = options ?? {};
+  const {
+    defaultMode = 'text',
+    defaultSkillId = DEFAULT_SKILL_ID,
+    defaultDifficulty = 'mid',
+    defaultResumeId,
+    autoLoad = true,
+  } = options ?? {};
 
   const [mode, setMode] = useState<InterviewMode>(defaultMode);
-  const [skillId, setSkillId] = useState(DEFAULT_SKILL_ID);
-  const [difficulty, setDifficulty] = useState<Difficulty>('mid');
+  const [skillId, setSkillId] = useState(defaultSkillId);
+  const [difficulty, setDifficulty] = useState<Difficulty>(defaultDifficulty);
   const [skills, setSkills] = useState<SkillDTO[]>([]);
   const [loadingSkills, setLoadingSkills] = useState(false);
   const [showMore, setShowMore] = useState(false);

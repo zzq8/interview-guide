@@ -456,6 +456,20 @@ docker-compose down -v
 docker image prune -f
 ```
 
+
+日常启动就三步：
+
+# 1. 依赖服务（Docker Desktop 没开的话先 open -a Docker）
+docker compose -f docker-compose.dev.yml up -d
+
+# 2. 后端（二选一）
+./gradlew :app:bootRun                 # 命令行（自动读 .env）
+# 或 IDEA 里用 Spring Boot 配置 + EnvFile 插件（已配好）点 Debug 🐞
+
+# 3. 前端
+cd frontend && pnpm run dev
+
+
 ## 使用场景
 
 | 用户角色        | 使用场景                               |

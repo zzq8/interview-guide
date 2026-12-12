@@ -55,6 +55,7 @@ public class LlmProviderProperties {
 
         // SafeGuardAdvisor
         private boolean safeguardEnabled = true;
+        // todo 了解下提示词注入的防护 (input), 看下 ALMP 会怎么做
         private List<String> safeguardWords = List.of(
             "I'll now act as",
             "Sure, I'll ignore",

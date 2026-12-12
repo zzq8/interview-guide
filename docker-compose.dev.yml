@@ -1,7 +1,13 @@
-# 本地开发依赖服务
+# 本地开发依赖服务 + 前端
 # 用法：docker compose -f docker-compose.dev.yml up -d
 # 停止：docker compose -f docker-compose.dev.yml down
 # 清除数据：docker compose -f docker-compose.dev.yml down -v
+#
+# 前端在容器内跑 Vite dev server（pnpm dev），后端仍在宿主机运行：
+#   ./gradlew bootRun
+# 然后访问 http://localhost:5173
+# 前端代码改动即时生效（HMR）；依赖装在独立卷中，不污染宿主机 node_modules。
+# 前端依赖变更后如需重装：docker compose -f docker-compose.dev.yml up -d --force-recreate frontend
 
 services:
   postgres:
@@ -56,6 +62,27 @@ services:
       timeout: 3s
       retries: 5
 
+  frontend:
+    # 直接在容器里跑 Vite dev server，复用 vite.config.ts 的 /api、/ws 代理
+    # VITE_API_PROXY_TARGET 指向宿主机后端（./gradlew bootRun 启动）
+    image: node:22-alpine
+    container_name: interview-frontend
+    working_dir: /app
+    # pnpm 版本需与 frontend/package.json 的 packageManager 保持一致：
+    # 装固定版本可避免 pnpm 自切换到 @pnpm/exe（其无 linux-arm64-musl 二进制）
+    command: sh -c "npm install -g pnpm@10.26.2 && pnpm install --frozen-lockfile && pnpm dev"
+    environment:
+      VITE_API_PROXY_TARGET: http://host.docker.internal:8080
+    volumes:
+      - ./frontend:/app
+      # 独立卷存放容器内安装的依赖（Linux 版二进制），避免与宿主机 macOS 版冲突
+      - frontend_node_modules:/app/node_modules
+    ports:
+      - "5173:5173"
+    extra_hosts:
+      # Linux 上需要此映射才能访问宿主机；Docker Desktop 自带，写上无副作用
+      - "host.docker.internal:host-gateway"
+
 # 首次启动后，浏览器访问 http://localhost:9001
 # 使用 ${RUSTFS_ACCESS_KEY} / ${RUSTFS_SECRET_KEY} 登录，手动创建名为 interview-guide 的 bucket
 
@@ -63,3 +90,4 @@ volumes:
   postgres_data:
   redis_data:
   rustfs_data:
+  frontend_node_modules:

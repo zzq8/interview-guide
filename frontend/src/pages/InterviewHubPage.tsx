@@ -35,7 +35,11 @@ interface RecentInterviewItem {
 export default function InterviewHubPage() {
   const navigate = useNavigate();
 
-  const config = useInterviewConfig({ autoLoad: false });
+  const config = useInterviewConfig({
+    autoLoad: false,
+    defaultSkillId: 'ai-agent-dev',
+    defaultDifficulty: 'senior',
+  });
 
   // === 最近面试记录 ===
   const [recentInterviews, setRecentInterviews] = useState<RecentInterviewItem[]>([]);

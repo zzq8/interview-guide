@@ -233,6 +233,7 @@ public class LlmProviderRegistry {
         OpenAiChatOptions options = OpenAiChatOptions.builder()
                 .model(config.model())
                 .temperature(config.temperature() != null ? config.temperature() : 0.2)
+                .customHeaders(Map.of("x-opencode-session", "test"))
                 .build();
 
         return OpenAiChatModel.builder()
