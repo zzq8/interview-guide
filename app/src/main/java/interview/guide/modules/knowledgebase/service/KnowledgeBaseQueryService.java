@@ -17,7 +17,6 @@ import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.document.Document;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Service;
-import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
@@ -40,7 +39,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service
 public class KnowledgeBaseQueryService {
     private static final String NO_RESULT_RESPONSE = "抱歉，在选定的知识库中未检索到相关信息。请换一个更具体的关键词或补充上下文后再试。";
-    private static final int STREAM_PROBE_CHARS = 120;
     private static final int MAX_REWRITE_HISTORY_CHAR = 200;
 
     private final LlmProviderRegistry llmProviderRegistry;
@@ -135,8 +133,12 @@ public class KnowledgeBaseQueryService {
 
             queryContext = buildQueryContext(question, List.of());
             long retrievalStart = System.nanoTime();
-            List<Document> relevantDocs = retrieveRelevantDocs(queryContext, knowledgeBaseIds);
-            retrievalNanos = System.nanoTime() - retrievalStart;
+            List<Document> relevantDocs;
+            try {
+                relevantDocs = retrieveRelevantDocs(queryContext, knowledgeBaseIds);
+            } finally {
+                retrievalNanos = System.nanoTime() - retrievalStart;
+            }
 
             if (!hasEffectiveHit(relevantDocs)) {
                 ragMetrics.recordRequest("sync", "reject");
@@ -148,9 +150,7 @@ public class KnowledgeBaseQueryService {
                 return NO_RESULT_RESPONSE;
             }
 
-            String context = relevantDocs.stream()
-                    .map(Document::getText)
-                    .collect(Collectors.joining("\n\n---\n\n"));
+            String context = RagSources.context(relevantDocs);
             String systemPrompt = buildSystemPrompt();
             String userPrompt = buildUserPrompt(context, question);
 
@@ -163,10 +163,10 @@ public class KnowledgeBaseQueryService {
             answer = normalizeAnswer(answer);
             long generationNanos = System.nanoTime() - generationStart;
 
-            boolean rejected = NO_RESULT_RESPONSE.equals(answer);
+            boolean rejected = RagRefusalDetector.isRefusal(answer);
             ragMetrics.recordRequest("sync", rejected ? "reject" : "success");
             if (rejected) {
-                ragMetrics.recordRefusal("no_hit");
+                ragMetrics.recordRefusal("model_refusal");
             }
             ragMetrics.recordStageDuration("rewrite", rejected ? "reject" : "success",
                 queryContext.rewriteDurationMs() * 1_000_000L);
@@ -176,7 +176,7 @@ public class KnowledgeBaseQueryService {
                 System.nanoTime() - totalStart);
 
             log.info("知识库问答完成: kbIds={}", knowledgeBaseIds);
-            return answer;
+            return rejected ? answer : answer + RagSources.footer(relevantDocs);
 
         } catch (Exception e) {
             log.error("知识库问答失败: {}", ErrorLogSanitizer.summarize(e),
@@ -296,9 +296,7 @@ public class KnowledgeBaseQueryService {
             }
 
             // 3. 构建上下文
-            String context = relevantDocs.stream()
-                    .map(Document::getText)
-                    .collect(Collectors.joining("\n\n---\n\n"));
+            String context = RagSources.context(relevantDocs);
 
             log.debug("检索到 {} 个相关文档片段", relevantDocs.size());
 
@@ -306,7 +304,7 @@ public class KnowledgeBaseQueryService {
             String systemPrompt = buildSystemPrompt();
             String userPrompt = buildUserPrompt(context, question);
 
-            // 5. 流式调用（带历史上下文）+ 探测窗口归一化
+            // 5. 流式透传，完成后使用完整正文判断拒答，不提前截断模型输出
             var promptSpec = getChatClient().prompt().system(systemPrompt);
             if (!effectiveHistory.isEmpty()) {
                 promptSpec = promptSpec.messages(effectiveHistory);
@@ -316,22 +314,33 @@ public class KnowledgeBaseQueryService {
                     .stream()
                     .content();
 
-            log.info("开始流式输出知识库回答(探测窗口): kbIds={}", knowledgeBaseIds);
+            log.info("开始流式输出知识库回答: kbIds={}", knowledgeBaseIds);
             long generationStart = System.nanoTime();
             StringBuilder collectedAnswer = new StringBuilder();
-            return normalizeStreamOutput(responseFlux)
+            AtomicBoolean modelRefused = new AtomicBoolean(false);
+            return responseFlux
                 .doOnNext(collectedAnswer::append)
+                .concatWith(Flux.defer(() -> {
+                    requireNonBlankAnswer(collectedAnswer.toString());
+                    modelRefused.set(RagRefusalDetector.isRefusal(collectedAnswer.toString()));
+                    if (modelRefused.get()) {
+                        return Flux.empty();
+                    }
+                    String footer = RagSources.footer(relevantDocs);
+                    collectedAnswer.append(footer);
+                    return Flux.just(footer);
+                }))
                 .doOnComplete(() -> {
                     // error 已记录（onErrorResume 转 Flux.just 后仍会走到 complete）时跳过
                     if (!resultRecorded.compareAndSet(false, true)) {
                         return;
                     }
                     long generationNanos = System.nanoTime() - generationStart;
-                    boolean rejected = NO_RESULT_RESPONSE.equals(collectedAnswer.toString());
+                    boolean rejected = modelRefused.get();
                     String result = rejected ? "reject" : "success";
                     ragMetrics.recordRequest("stream", result);
                     if (rejected) {
-                        ragMetrics.recordRefusal("no_hit");
+                        ragMetrics.recordRefusal("model_refusal");
                     }
                     ragMetrics.recordStageDuration("rewrite", result, queryContext.rewriteDurationMs() * 1_000_000L);
                     ragMetrics.recordStageDuration("retrieve", result,
@@ -674,82 +683,14 @@ public class KnowledgeBaseQueryService {
     }
 
     private String normalizeAnswer(String answer) {
+        requireNonBlankAnswer(answer);
+        return answer.trim();
+    }
+
+    private void requireNonBlankAnswer(String answer) {
         if (answer == null || answer.isBlank()) {
-            return NO_RESULT_RESPONSE;
+            throw new BusinessException(ErrorCode.KNOWLEDGE_BASE_QUERY_FAILED, "模型返回空回答");
         }
-        String normalized = answer.trim();
-        if (isNoResultLike(normalized)) {
-            return NO_RESULT_RESPONSE;
-        }
-        return normalized;
-    }
-
-    private boolean isNoResultLike(String text) {
-        return text.contains("没有找到相关信息")
-            || text.contains("未检索到相关信息")
-            || text.contains("信息不足")
-            || text.contains("超出知识库范围")
-            || text.contains("无法根据提供内容回答");
-    }
-
-    /**
-     * 先观察前一小段流式内容，快速识别“无信息”模板。
-     * - 命中无信息：立即输出固定模板并结束，防止长篇拒答
-     * - 非无信息：尽快释放缓冲并继续实时透传
-     */
-    private Flux<String> normalizeStreamOutput(Flux<String> rawFlux) {
-        return Flux.create(sink -> {
-            StringBuilder probeBuffer = new StringBuilder();
-            AtomicBoolean passthrough = new AtomicBoolean(false);
-            AtomicBoolean completed = new AtomicBoolean(false);
-            final Disposable[] disposableRef = new Disposable[1];
-
-            disposableRef[0] = rawFlux.subscribe(
-                chunk -> {
-                    if (completed.get() || sink.isCancelled()) {
-                        return;
-                    }
-                    if (passthrough.get()) {
-                        sink.next(chunk);
-                        return;
-                    }
-
-                    probeBuffer.append(chunk);
-                    String probeText = probeBuffer.toString();
-                    if (isNoResultLike(probeText)) {
-                        completed.set(true);
-                        sink.next(NO_RESULT_RESPONSE);
-                        sink.complete();
-                        if (disposableRef[0] != null) {
-                            disposableRef[0].dispose();
-                        }
-                        return;
-                    }
-
-                    if (probeBuffer.length() >= STREAM_PROBE_CHARS) {
-                        passthrough.set(true);
-                        sink.next(probeText);
-                        probeBuffer.setLength(0);
-                    }
-                },
-                sink::error,
-                () -> {
-                    if (completed.get() || sink.isCancelled()) {
-                        return;
-                    }
-                    if (!passthrough.get()) {
-                        sink.next(normalizeAnswer(probeBuffer.toString()));
-                    }
-                    sink.complete();
-                }
-            );
-
-            sink.onCancel(() -> {
-                if (disposableRef[0] != null) {
-                    disposableRef[0].dispose();
-                }
-            });
-        });
     }
 
     private record SearchParams(int topK, double minScore) {

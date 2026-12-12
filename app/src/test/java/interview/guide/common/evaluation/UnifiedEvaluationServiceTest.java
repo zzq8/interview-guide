@@ -351,6 +351,18 @@ class UnifiedEvaluationServiceTest {
   @Nested
   @DisplayName("结果归并")
   class Merging {
+    @Test
+    @DisplayName("报告拒绝越界分数，合法的百分制低分保持原值")
+    void validatesIndividualScoreRange() {
+      stubInvoker(idx -> List.of(-1, 101, 8, 100).get(idx));
+      var report = service.evaluate(chatClient, "scale", List.of(question(0, "Java"),
+          question(1, "Java"), question(2, "Java"), question(3, "Java")), null);
+      assertThat(report.questionDetails()).extracting(item -> item.score())
+          .containsExactly(0, 0, 8, 100);
+      assertThat(feedbackOf(report, 1)).contains("超出");
+      assertThat(report.overallScore()).isEqualTo(27);
+    }
+
 
     @Test
     @DisplayName("模型返回条数少于输入条数时缺失项按原索引降级为 0 分")
@@ -400,9 +412,9 @@ class UnifiedEvaluationServiceTest {
     }
 
     @Test
-    @DisplayName("返回数量一致但索引不可用时按位置兜底")
-    void shouldFallBackToPositionalWhenCountsMatch() {
-      // 模型返回 3 条但索引全部错误（1-based 重编号）
+    @DisplayName("模型从 1 编号且倒序返回时按题号还原评分")
+    void shouldNormalizeOneBasedIndexesBeforeMapping() {
+      // 同时覆盖题号偏移和乱序。
       when(structuredOutputInvoker.invoke(
           any(), anyString(), anyString(), any(), any(), anyString(), anyString(), any(Logger.class)))
       .thenAnswer(invocation -> {
@@ -412,20 +424,21 @@ class UnifiedEvaluationServiceTest {
         }
         batchPrompts.add(extractQaSection(userPrompt));
         return report(List.of(
-            eval(1, 61),
-            eval(2, 62),
-            eval(3, 63)));
+            eval(2, 40),
+            eval(1, 90)));
       });
 
       List<interview.guide.common.evaluation.QaRecord> records = List.of(
-          question(0, "Java 基础"), question(1, "Redis"), question(2, "MySQL"));
+          question(0, "Java 基础"), question(1, "Redis"));
 
       EvaluationReport report = service.evaluate(chatClient, "s8", records, null);
 
-      // 索引整体不可用（1-based 重编号）但数量一致：整批按位置对齐，不重复消费同一份评估
-      assertThat(scoreOf(report, 0)).isEqualTo(61);
-      assertThat(scoreOf(report, 1)).isEqualTo(62);
-      assertThat(scoreOf(report, 2)).isEqualTo(63);
+      assertThat(scoreOf(report, 0)).isEqualTo(90);
+      assertThat(scoreOf(report, 1)).isEqualTo(40);
+      assertThat(report.questionDetails()).extracting(EvaluationReport.QuestionEvaluation::feedback)
+          .containsExactly("反馈1", "反馈2");
+      assertThat(report.referenceAnswers()).extracting(EvaluationReport.ReferenceAnswer::referenceAnswer)
+          .containsExactly("参考1", "参考2");
     }
   }
 

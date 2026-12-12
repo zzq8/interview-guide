@@ -6,8 +6,7 @@ import interview.guide.common.config.LlmProviderProperties.AdvisorConfig;
 import interview.guide.common.config.LlmProviderProperties.ProviderConfig;
 import interview.guide.common.exception.BusinessException;
 import interview.guide.common.exception.ErrorCode;
-import interview.guide.modules.llmprovider.model.LlmGlobalSettingEntity;
-import interview.guide.modules.llmprovider.model.LlmProviderEntity;
+import interview.guide.modules.llmprovider.repository.LlmProviderRepository.ClientConfig;
 import interview.guide.modules.llmprovider.repository.LlmGlobalSettingRepository;
 import interview.guide.modules.llmprovider.repository.LlmProviderRepository;
 import interview.guide.modules.llmprovider.service.ApiKeyEncryptionService;
@@ -33,6 +32,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -47,10 +47,9 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LlmProviderRegistry {
 
     private final LlmProviderProperties properties;
-    private final Map<String, ChatClient> clientCache = new ConcurrentHashMap<>();
-    private final Map<String, OpenAiChatModel> chatModelCache = new ConcurrentHashMap<>();
-    private final Map<String, EmbeddingModel> embeddingModelCache = new ConcurrentHashMap<>();
-    private final Map<String, BoundEmbeddingClient> boundEmbeddingClients = new ConcurrentHashMap<>();
+    // Each request compares its database snapshot before reusing an SDK client. An older
+    // transaction may finish later, but cannot supply a client for a different snapshot.
+    private final Map<String, ProviderClients> providers = new ConcurrentHashMap<>();
     private final LlmProviderRepository providerRepository;
     private final LlmGlobalSettingRepository globalSettingRepository;
     private final ApiKeyEncryptionService encryptionService;
@@ -58,13 +57,6 @@ public class LlmProviderRegistry {
     private final ToolCallingManager toolCallingManager;
     private final ObservationRegistry observationRegistry;
     private final ToolCallback interviewSkillsToolCallback;
-    private static final Map<String, String> RECOMMENDED_EMBEDDING_MODELS = Map.of(
-        "dashscope", "text-embedding-v3",
-        "glm", "embedding-3",
-        "zhipu", "embedding-3",
-        "baidu", "Embedding-V1",
-        "minimax", "embo-01"
-    );
 
     @Autowired
     public LlmProviderRegistry(
@@ -101,10 +93,7 @@ public class LlmProviderRegistry {
      * @throws IllegalArgumentException if the providerId is unknown
      */
     public ChatClient getChatClient(String providerId) {
-        return clientCache.computeIfAbsent(providerId, id -> {
-            log.info("[LlmProviderRegistry] Creating new client for provider: {}", id);
-            return createChatClient(id);
-        });
+        return clients(providerId).chat(ChatMode.DEFAULT);
     }
 
     /**
@@ -117,8 +106,9 @@ public class LlmProviderRegistry {
     }
 
     /**
-     * 获取默认 provider 的不带 SkillsTool 的 ChatClient，用于纯粹的摘要 / 结构化文本场景。
-     * 与 {@link #getDefaultChatClient()} 的区别在于不挂 Skill 工具与记忆 Advisor，避免无关上下文干扰。
+     * 获取默认 Provider 的 Plain ChatClient，当前用于知识库查询。
+     * 与 {@link #getDefaultChatClient()} 的区别在于不注册工具回调、ToolCall、Memory 或 Logger Advisor，
+     * 仅按配置注册 SafeGuardAdvisor。
      */
     public ChatClient getPlainChatClient() {
         return getPlainChatClient(resolveDefaultChatProviderId());
@@ -133,12 +123,16 @@ public class LlmProviderRegistry {
     }
 
     /**
-     * 获取不带 SkillsTool 的 ChatClient，用于结构化输出场景（出题、简历评分等）。
-     * 这些场景要求模型一次性返回可解析 JSON，不应混入工具调用消息。
+     * 获取指定 Provider 的 Plain ChatClient，当前用于文字方向题、简历题及知识库面试出题。
+     * 不注册工具回调，仅按配置注册 SafeGuardAdvisor，减少工具调用对结构化输出的干扰。
+     * 面试评分和简历分析当前仍使用默认类型的 ChatClient；结构化输出不会自动切换为 Plain。
+     *
+     * @see #getChatClientOrDefault(String)
+     * @see #getDefaultChatClient()
      */
     public ChatClient getPlainChatClient(String providerId) {
         String id = resolveProviderId(providerId);
-        return clientCache.computeIfAbsent(id + ":plain", key -> createPlainChatClient(id));
+        return clients(id).chat(ChatMode.PLAIN);
     }
 
     /**
@@ -147,34 +141,76 @@ public class LlmProviderRegistry {
      */
     public ChatClient getVoiceChatClient(String providerId) {
         String id = resolveProviderId(providerId);
-        return clientCache.computeIfAbsent(id + ":voice", key -> createVoiceChatClient(id));
+        return clients(id).chat(ChatMode.VOICE);
     }
 
     /**
      * 清空缓存，重新加载所有 provider。
      */
     public void reload() {
-        int size = clientCache.size() + chatModelCache.size() + embeddingModelCache.size();
-        clientCache.clear();
-        chatModelCache.clear();
-        embeddingModelCache.clear();
-        boundEmbeddingClients.clear();
-        log.info("[LlmProviderRegistry] Cache cleared ({} entries). Next access will re-create clients.", size);
+        providers.clear();
+    }
+
+    private ProviderClients clients(String id) {
+        if (providerRepository == null) {
+            return providers.computeIfAbsent(id, key ->
+                new ProviderClients(null, loadProviderFromPropertiesOrThrow(key)));
+        }
+        ClientConfig row = providerRepository.clientConfig(id)
+            .orElseThrow(() -> new IllegalArgumentException("Unknown LLM provider: " + id));
+        return providers.compute(id, (key, cached) -> cached != null && row.equals(cached.row)
+            ? cached : new ProviderClients(row, snapshot(row)));
+    }
+
+    private enum ChatMode { DEFAULT, PLAIN, VOICE }
+
+    private final class ProviderClients {
+        private final ClientConfig row;
+        private final ProviderSnapshot snapshot;
+        private final Map<ChatMode, ChatClient> chats = new EnumMap<>(ChatMode.class);
+        private OpenAiChatModel model;
+        private EmbeddingModel embedding;
+
+        ProviderClients(ClientConfig row, ProviderSnapshot snapshot) {
+            this.row = row;
+            this.snapshot = snapshot;
+        }
+
+        synchronized ChatClient chat(ChatMode mode) {
+            if (model == null) model = buildChatModel(snapshot);
+            return chats.computeIfAbsent(mode, value -> switch (value) {
+                case DEFAULT -> createChatClient(snapshot.id(), model);
+                case PLAIN -> createPlainChatClient(snapshot.id(), model);
+                case VOICE -> createVoiceChatClient(snapshot.id(), model);
+            });
+        }
+
+        synchronized EmbeddingModel embedding() {
+            if (embedding == null) embedding = createEmbeddingModel(snapshot);
+            return embedding;
+        }
     }
 
     public EmbeddingModel getEmbeddingModel(String providerId) {
-        return embeddingModelCache.computeIfAbsent(providerId, id -> {
-            log.info("[LlmProviderRegistry] Creating new embedding model for provider: {}", id);
-            return createEmbeddingModel(id);
-        });
+        return clients(providerId).embedding();
+    }
+
+    public record EmbeddingTarget(Map<String, Object> profile, EmbeddingModel model) {}
+
+    public EmbeddingTarget getDefaultEmbeddingTarget() {
+        String id = resolveDefaultEmbeddingProviderId();
+        ProviderClients cached = clients(id);
+        EmbeddingModel model = cached.embedding();
+        ProviderSnapshot config = cached.snapshot;
+        return new EmbeddingTarget(Map.of("provider", id, "endpoint", config.baseUrl(),
+            "model", config.embeddingModel(), "dimensions", resolveEmbeddingDimensions(config.embeddingDimensions())), model);
     }
 
     public EmbeddingModel getDefaultEmbeddingModel() {
         return getEmbeddingModel(resolveDefaultEmbeddingProviderId());
     }
 
-    private ChatClient createChatClient(String providerId) {
-        OpenAiChatModel chatModel = getChatModel(providerId);
+    private ChatClient createChatClient(String providerId, OpenAiChatModel chatModel) {
 
         ChatClient.Builder builder = ChatClient.builder(chatModel);
         if (interviewSkillsToolCallback != null) {
@@ -189,16 +225,14 @@ public class LlmProviderRegistry {
         return builder.build();
     }
 
-    private ChatClient createPlainChatClient(String providerId) {
-        OpenAiChatModel chatModel = getChatModel(providerId);
+    private ChatClient createPlainChatClient(String providerId, OpenAiChatModel chatModel) {
         ChatClient.Builder builder = ChatClient.builder(chatModel);
         buildSafeGuardAdvisor().ifPresent(advisor -> builder.defaultAdvisors(List.of(advisor)));
         log.info("[LlmProviderRegistry] Created plain ChatClient (no tools) for {}", providerId);
         return builder.build();
     }
 
-    private ChatClient createVoiceChatClient(String providerId) {
-        OpenAiChatModel chatModel = getChatModel(providerId);
+    private ChatClient createVoiceChatClient(String providerId, OpenAiChatModel chatModel) {
 
         ChatClient.Builder builder = ChatClient.builder(chatModel);
         if (interviewSkillsToolCallback != null) {
@@ -216,15 +250,8 @@ public class LlmProviderRegistry {
         return builder.build();
     }
 
-    private OpenAiChatModel getChatModel(String providerId) {
-        return chatModelCache.computeIfAbsent(providerId, id -> {
-            log.info("[LlmProviderRegistry] Creating new ChatModel for provider: {}", id);
-            return buildChatModel(id);
-        });
-    }
-
-    private OpenAiChatModel buildChatModel(String providerId) {
-        ProviderSnapshot config = loadProviderOrThrow(providerId);
+    private OpenAiChatModel buildChatModel(ProviderSnapshot config) {
+        String providerId = config.id();
         log.info("[LlmProviderRegistry] Building ChatModel - Provider: {}, BaseUrl: {}, Model: {}",
                  providerId, config.baseUrl(), config.model());
 
@@ -233,7 +260,6 @@ public class LlmProviderRegistry {
         OpenAiChatOptions options = OpenAiChatOptions.builder()
                 .model(config.model())
                 .temperature(config.temperature() != null ? config.temperature() : 0.2)
-                .customHeaders(Map.of("x-opencode-session", "test"))
                 .build();
 
         return OpenAiChatModel.builder()
@@ -244,95 +270,25 @@ public class LlmProviderRegistry {
             .build();
     }
 
-    public record EmbeddingBinding(String providerId, String model, Integer dimensions) {}
-
-    /** Resolves the model and its dimensions from the same provider snapshot without encoding. */
-    public EmbeddingBinding resolveDefaultEmbeddingBinding() {
-        var config = embeddingSnapshot(resolveDefaultEmbeddingProviderId(), false);
-        return bindingOf(config);
-    }
-
-    private ProviderSnapshot embeddingSnapshot(String providerId, boolean forPublication) {
-        if (isBlank(providerId) || (providerRepository == null && properties.getProviders() == null)) {
-            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "未配置默认向量供应商");
-        }
-        ProviderSnapshot config;
-        try {
-            config = loadProviderOrThrow(providerId, forPublication);
-        } catch (IllegalArgumentException e) {
-            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商不存在或已停用", e);
-        }
-        validateEmbeddingModel(providerId, config);
-        if (isBlank(config.baseUrl()) || isBlank(config.apiKey())) {
-            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商的服务地址或密钥缺失");
-        }
-        return config;
-    }
-
-    private EmbeddingBinding bindingOf(ProviderSnapshot config) {
-        Integer dimensions = config.embeddingDimensions() == null
-            ? properties.getEmbeddingDimensions() : config.embeddingDimensions();
-        return new EmbeddingBinding(config.id(), config.embeddingModel(), dimensions);
-    }
-
-    /** 用同一份供应商快照校验绑定并创建客户端，避免使用已切换模型的旧缓存。 */
-    public EmbeddingModel getBoundEmbeddingModel(EmbeddingBinding expected) {
-        ProviderSnapshot config = requireEmbeddingSnapshot(expected, false);
-        return boundEmbeddingClients.compute(config.id(), (id, old) ->
-            old != null && old.snapshot().equals(config) && old.dimensions().equals(expected.dimensions())
-                ? old : new BoundEmbeddingClient(config, expected.dimensions(), buildEmbeddingModel(config, expected.dimensions()))
-        ).client();
-    }
-
-    public void lockEmbeddingBindingForPublication(EmbeddingBinding expected) {
-        requireEmbeddingSnapshot(expected, true);
-    }
-
-    private ProviderSnapshot requireEmbeddingSnapshot(EmbeddingBinding expected, boolean forPublication) {
-        ProviderSnapshot config = embeddingSnapshot(expected.providerId(), forPublication);
-        if (!expected.equals(bindingOf(config))) {
-            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED, "向量供应商的模型或维度已变更，请恢复知识库绑定配置");
-        }
-        return config;
-    }
-
-    private record BoundEmbeddingClient(ProviderSnapshot snapshot, Integer dimensions, EmbeddingModel client) {}
-
-    private void validateEmbeddingModel(String providerId, ProviderSnapshot config) {
+    private EmbeddingModel createEmbeddingModel(ProviderSnapshot config) {
+        String providerId = config.id();
         if (!config.supportsEmbedding() || isBlank(config.embeddingModel())) {
             throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED,
                 "Provider '" + providerId + "' 未配置可用的 Embedding 模型，无法执行知识库向量化");
         }
-        if (looksLikeChatModel(config.embeddingModel())) {
-            String recommendation = RECOMMENDED_EMBEDDING_MODELS.get(providerId.toLowerCase());
-            String suffix = recommendation != null
-                ? "，推荐填写 " + recommendation
-                : "，请填写该厂商真实的 Embedding 模型名";
-            throw new BusinessException(ErrorCode.PROVIDER_CONFIG_READ_FAILED,
-                "Provider '" + providerId + "' 的 Embedding Model 配成了聊天模型 '"
-                    + config.embeddingModel() + "'" + suffix);
-        }
-    }
-
-    private EmbeddingModel createEmbeddingModel(String providerId) {
-        ProviderSnapshot config = loadProviderOrThrow(providerId);
-        validateEmbeddingModel(providerId, config);
-        return buildEmbeddingModel(config, resolveEmbeddingDimensions(config.embeddingDimensions()));
-    }
-
-    private EmbeddingModel buildEmbeddingModel(ProviderSnapshot config, Integer dimensions) {
+        // 模型名和自定义别名不能证明能力；实际支持情况由 Embedding 接口确认。
         log.info("[LlmProviderRegistry] Building EmbeddingModel - Provider: {}, BaseUrl: {}, Model: {}",
-            config.id(), config.baseUrl(), config.embeddingModel());
+            providerId, config.baseUrl(), config.embeddingModel());
 
         OpenAIClient openAiClient = ApiPathResolver.buildOpenAiClient(config.baseUrl(), config.apiKey());
         OpenAiEmbeddingOptions options = OpenAiEmbeddingOptions.builder()
             .model(config.embeddingModel())
-            .dimensions(dimensions)
+            .dimensions(resolveEmbeddingDimensions(config.embeddingDimensions()))
             .build();
 
         return OpenAiEmbeddingModel.builder()
             .openAiClient(openAiClient)
-            .metadataMode(MetadataMode.EMBED)
+            .metadataMode(MetadataMode.NONE)
             .options(options)
             .observationRegistry(observationRegistry != null ? observationRegistry : ObservationRegistry.NOOP)
             .build();
@@ -404,8 +360,7 @@ public class LlmProviderRegistry {
         if (globalSettingRepository == null) {
             return properties.getDefaultProvider();
         }
-        return globalSettingRepository.findById(LlmGlobalSettingEntity.SINGLETON_ID)
-            .map(LlmGlobalSettingEntity::getDefaultChatProviderId)
+        return globalSettingRepository.activeChatProvider()
             .filter(id -> !isBlank(id))
             .orElse(properties.getDefaultProvider());
     }
@@ -416,34 +371,23 @@ public class LlmProviderRegistry {
                 ? properties.getDefaultEmbeddingProvider()
                 : properties.getDefaultProvider();
         }
-        return globalSettingRepository.findById(LlmGlobalSettingEntity.SINGLETON_ID)
-            .map(LlmGlobalSettingEntity::getDefaultEmbeddingProviderId)
+        return globalSettingRepository.activeEmbeddingProvider()
             .filter(id -> !isBlank(id))
             .orElseGet(() -> !isBlank(properties.getDefaultEmbeddingProvider())
                 ? properties.getDefaultEmbeddingProvider()
                 : properties.getDefaultProvider());
     }
 
-    private ProviderSnapshot loadProviderOrThrow(String providerId) {
-        return loadProviderOrThrow(providerId, false);
-    }
-
-    private ProviderSnapshot loadProviderOrThrow(String providerId, boolean forPublication) {
-        if (providerRepository == null) {
-            return loadProviderFromPropertiesOrThrow(providerId);
-        }
-        var provider = forPublication ? providerRepository.lockEmbeddingConfig(providerId) : providerRepository.findById(providerId);
-        LlmProviderEntity entity = provider.filter(LlmProviderEntity::isEnabled)
-            .orElseThrow(() -> new IllegalArgumentException("Unknown LLM provider: " + providerId));
+    private ProviderSnapshot snapshot(ClientConfig entity) {
         return new ProviderSnapshot(
-            entity.getId(),
-            entity.getBaseUrl(),
-            encryptionService.decrypt(entity.getApiKeyNonce(), entity.getApiKeyCiphertext()),
-            entity.getModel(),
-            entity.getEmbeddingModel(),
-            entity.getEmbeddingDimensions(),
-            entity.isSupportsEmbedding(),
-            entity.getTemperature()
+            entity.id(),
+            entity.baseUrl(),
+            encryptionService.decrypt(entity.apiKeyNonce(), entity.apiKeyCiphertext()),
+            entity.model(),
+            entity.embeddingModel(),
+            entity.embeddingDimensions(),
+            entity.supportsEmbedding(),
+            entity.temperature()
         );
     }
 
@@ -476,16 +420,6 @@ public class LlmProviderRegistry {
             return configuredDimensions;
         }
         return properties.getEmbeddingDimensions();
-    }
-
-    private boolean looksLikeChatModel(String model) {
-        String lower = model.toLowerCase();
-        return lower.startsWith("glm-")
-            || lower.startsWith("deepseek")
-            || lower.startsWith("kimi")
-            || lower.startsWith("moonshot")
-            || lower.startsWith("qwen")
-            || lower.startsWith("ernie");
     }
 
     private record ProviderSnapshot(
